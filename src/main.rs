@@ -24,6 +24,7 @@ mod app {
     pub mod toast;
     pub mod state;
     pub mod surface;
+    pub mod slotmark;
     pub mod sys;
     pub mod tls;
     pub mod tray;

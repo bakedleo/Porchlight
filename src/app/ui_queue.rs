@@ -3,7 +3,7 @@
 
 use crate::app::camview::Btn;
 use crate::app::client::ToUi;
-use porchlight::core::placement::{snap, Rect};
+use porchlight::core::placement::{drop_slot, snap, Corner, Rect};
 use std::cell::RefCell;
 use windows::Win32::Foundation::HWND;
 
@@ -15,7 +15,8 @@ pub enum Cmd {
     ViewMenu { view: u64 },
     /// A snapshot decoded for the clipboard (DIB and PNG bytes).
     Clipboard { dib: Vec<u8>, png: Vec<u8> },
-    Moved { view: u64 },
+    /// A move or resize ended; `slot` is the stack position it was dropped on, if any.
+    Moved { view: u64, slot: Option<usize> },
     TrayMenu,
     TrayClick,
     BalloonClick,
@@ -52,6 +53,8 @@ thread_local! {
     /// Rects of the open camera windows, for snapping while one is dragged.
     pub static WIN_RECTS: RefCell<Vec<(isize, Rect)>> = const { RefCell::new(Vec::new()) };
     pub static WORK_AREAS: RefCell<Vec<Rect>> = const { RefCell::new(Vec::new()) };
+    /// The stack as last laid out, for finding where a dragged window would join it.
+    pub static STACK: RefCell<Option<StackInfo>> = const { RefCell::new(None) };
 }
 
 pub fn set_handler(h: Box<dyn FnMut(Cmd)>) {
@@ -121,4 +124,29 @@ pub fn snap_window(hwnd: HWND, r: Rect) -> Rect {
         Some(work) => snap(r, &others, work, 12),
         None => r,
     }
+}
+
+/// The stack as last laid out: where it is, and the windows in it (handle, size), in order.
+#[derive(Debug, Clone)]
+pub struct StackInfo {
+    pub work: Rect,
+    pub corner: Corner,
+    pub gap: i32,
+    /// How close (px) a dragged window must come to a slot to join.
+    pub reach: i32,
+    pub members: Vec<(isize, (i32, i32))>,
+    /// The size each open window takes in the stack (its own size when stacked and resized).
+    pub sizes: Vec<(isize, (i32, i32))>,
+}
+
+/// While a camera window is dragged: the stack position it would join if dropped at `r`.
+pub fn stack_slot(hwnd: HWND, r: Rect) -> Option<(usize, Rect)> {
+    STACK.with(|s| {
+        let s = s.borrow();
+        let s = s.as_ref()?;
+        let me = hwnd.0 as isize;
+        let size = s.sizes.iter().find(|(h, _)| *h == me).map(|(_, z)| *z)?;
+        let others: Vec<(i32, i32)> = s.members.iter().filter(|(h, _)| *h != me).map(|(_, z)| *z).collect();
+        drop_slot(s.work, s.corner, &others, s.gap, r, size, s.reach)
+    })
 }

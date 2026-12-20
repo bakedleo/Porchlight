@@ -36,6 +36,9 @@ It follows the Windows 11 look and your light or dark theme, and talks only to y
   full column starts the next one toward the middle. They all open at the width you set.
   - Drag a window anywhere to take it out of the stack: it stays where you put it, and the
     others slide over to close the gap. Closing a window closes its gap too.
+  - To put it back, use the *Back to stack* button (or right-click > *Back to stack*), or drag
+    it next to the stack: the place it will take lights up, and it joins there when you let go.
+    It comes back at the normal size. Dragging a window within the stack reorders it.
   - Opening a camera again puts it back at the end of the stack, at the normal size. A
     resize lasts until the window is closed.
 - **Camera windows are just video.** The controls float over the picture when you move the

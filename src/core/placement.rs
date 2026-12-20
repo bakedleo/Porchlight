@@ -330,6 +330,35 @@ pub fn classify_move(before: Rect, after: Rect, tolerance: i32) -> MoveOutcome {
     }
 }
 
+/// Where a window dragged near the stack would join it: the stack position whose slot (the
+/// place the window would get there, at `size`) lies nearest the dragged window, when that
+/// slot is within `reach` pixels of it (touching or overlapping counts as 0). `sizes` are the
+/// stacked windows in order, without the dragged one. Returns the position and its slot.
+pub fn drop_slot(work: Rect, corner: Corner, sizes: &[(i32, i32)], gap: i32, dragged: Rect, size: (i32, i32), reach: i32) -> Option<(usize, Rect)> {
+    let centre = |r: &Rect| (r.x as i64 * 2 + r.w as i64, r.y as i64 * 2 + r.h as i64);
+    let (dx, dy) = centre(&dragged);
+    let mut best: Option<(i64, usize, Rect)> = None;
+    for i in 0..=sizes.len() {
+        let mut s = sizes.to_vec();
+        s.insert(i, size);
+        let slot = stack_rects(work, corner, &s, gap)[i];
+        let (sx, sy) = centre(&slot);
+        let d = (sx - dx).pow(2) + (sy - dy).pow(2);
+        if best.map(|b| d < b.0).unwrap_or(true) {
+            best = Some((d, i, slot));
+        }
+    }
+    let (_, i, slot) = best?;
+    (rect_distance(&slot, &dragged) <= reach).then_some((i, slot))
+}
+
+/// Gap between two rectangles (0 when they touch or overlap).
+pub fn rect_distance(a: &Rect, b: &Rect) -> i32 {
+    let dx = (b.x - a.right()).max(a.x - b.right()).max(0);
+    let dy = (b.y - a.bottom()).max(a.y - b.bottom()).max(0);
+    ((dx as f64).hypot(dy as f64)).round() as i32
+}
+
 #[cfg(test)]
 mod stack_tests {
     use super::*;
@@ -422,5 +451,42 @@ mod stack_tests {
         assert_eq!(evict_for_new(&temps), Ok(None));
         let five: Vec<_> = (1..=5).map(|i| slot(i, i)).collect();
         assert_eq!(evict_for_new(&five), Ok(Some(1)));
+    }
+
+    #[test]
+    fn drop_slot_near_the_stack() {
+        let c = Corner::BottomRight;
+        let sizes = [S, S];
+        let stack = stack_rects(WORK, c, &sizes, 8);
+        // the next free slot is above the second window
+        let next = stack_rects(WORK, c, &[S, S, S], 8)[2];
+        // dropped 30 px left of the next slot: joins at the end
+        let near = Rect::new(next.x - 30 - S.0 / 2, next.y, S.0, S.1);
+        let (i, slot) = drop_slot(WORK, c, &sizes, 8, near, S, 48).unwrap();
+        assert_eq!((i, slot), (2, next));
+        // far away: stays where it was dropped
+        assert_eq!(drop_slot(WORK, c, &sizes, 8, Rect::new(100, 100, S.0, S.1), S, 48), None);
+        // over the first window: takes its place, the others move up
+        let over = Rect::new(stack[0].x + 20, stack[0].y + 10, S.0, S.1);
+        assert_eq!(drop_slot(WORK, c, &sizes, 8, over, S, 48).map(|s| s.0), Some(0));
+        // 60 px left of the next slot: too far
+        let far = drop_slot(WORK, c, &sizes, 8, Rect::new(next.x - S.0 - 60, next.y, S.0, S.1), S, 48);
+        assert_eq!(far, None);
+    }
+
+    #[test]
+    fn drop_slot_into_an_empty_stack_is_the_corner() {
+        let c = Corner::TopLeft;
+        let corner = stack_rects(WORK, c, &[S], 8)[0];
+        let near = Rect::new(corner.x + 40, corner.y + 40, S.0, S.1);
+        assert_eq!(drop_slot(WORK, c, &[], 8, near, S, 48), Some((0, corner)));
+    }
+
+    #[test]
+    fn rect_distance_counts_the_gap() {
+        let a = Rect::new(0, 0, 100, 100);
+        assert_eq!(rect_distance(&a, &Rect::new(50, 50, 10, 10)), 0);
+        assert_eq!(rect_distance(&a, &Rect::new(130, 0, 10, 10)), 30);
+        assert_eq!(rect_distance(&a, &Rect::new(130, 140, 10, 10)), 50);
     }
 }

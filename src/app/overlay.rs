@@ -27,6 +27,7 @@ pub enum Btn {
     FullScreen,
     OnTop,
     ZoomReset,
+    BackToStack,
 }
 
 pub mod glyph {
@@ -43,6 +44,7 @@ pub mod glyph {
     pub const MIC: &str = "\u{E720}";
     pub const MIC_OFF: &str = "\u{EC54}";
     pub const SETTINGS: &str = "\u{E713}";
+    pub const BACK_TO_STACK: &str = "\u{E90E}";
     pub const HISTORY: &str = "\u{E81C}";
     pub const QUIET: &str = "\u{E708}";
     pub const CHECK: &str = "\u{E73E}";

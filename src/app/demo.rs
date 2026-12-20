@@ -58,7 +58,11 @@ const CAMS: &[(&str, &str, bool)] = &[
 
 impl Demo {
     pub fn new() -> Demo {
-        let script = if std::env::var("PORCHLIGHT_DEMO").as_deref() == Ok("busy") { BUSY } else { SCRIPT };
+        let script = match std::env::var("PORCHLIGHT_DEMO").as_deref() {
+            Ok("busy") => BUSY,
+            Ok("quiet") => &[], // no alerts (for testing window moves)
+            _ => SCRIPT,
+        };
         Demo { script, start: crate::app::sys::mono_ms(), step: 0, round: 0 }
     }
 

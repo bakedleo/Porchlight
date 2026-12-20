@@ -68,6 +68,8 @@ pub struct View {
     pub size: Option<(i32, i32)>,
     /// Dragged out of the stack: stays where it was put.
     pub floating: bool,
+    /// While dragged: the stack position it would join if dropped now.
+    pub drop_slot: Option<usize>,
     /// Where the app last put it (to tell the user's moves from its own).
     pub placed: Rect,
     anim: Option<Anim>,
@@ -162,6 +164,7 @@ impl View {
             opened_seq: 0,
             size: None,
             floating: false,
+            drop_slot: None,
             placed: Rect::new(0, 0, 0, 0),
             anim: None,
             on_top: true,
@@ -354,6 +357,9 @@ impl View {
                 ];
                 if zoomed {
                     btns.insert(0, (Btn::ZoomReset, "1\u{00D7}", 7, bs));
+                }
+                if self.floating && self.fullscreen.is_none() {
+                    btns.insert(0, (Btn::BackToStack, glyph::BACK_TO_STACK, 4, bs));
                 }
                 let status_min = sc.px(70.0);
                 let keep = fit_by_priority(&btns.iter().map(|b| (b.3, b.2)).collect::<Vec<_>>(), gap, w - 2 * pad - status_min);
@@ -980,8 +986,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             LRESULT(1)
         }
+        WM_ENTERSIZEMOVE => {
+            v.drop_slot = None;
+            LRESULT(0)
+        }
         WM_EXITSIZEMOVE => {
-            push(Cmd::Moved { view: id });
+            crate::app::slotmark::show(None, hwnd);
+            push(Cmd::Moved { view: id, slot: v.drop_slot.take() });
             LRESULT(0)
         }
         WM_MOVING => {
@@ -989,6 +1000,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let r = &mut *(lp.0 as *mut RECT);
                 let cur = Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top);
                 let snapped = crate::app::ui_queue::snap_window(hwnd, cur);
+                // near the stack (and not full screen): show where it would join
+                let slot = if v.fullscreen.is_none() { crate::app::ui_queue::stack_slot(hwnd, snapped) } else { None };
+                v.drop_slot = slot.map(|s| s.0);
+                crate::app::slotmark::show(slot.map(|s| s.1), hwnd);
                 r.left = snapped.x;
                 r.top = snapped.y;
                 r.right = snapped.x + snapped.w;

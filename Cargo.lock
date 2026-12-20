@@ -3632,7 +3632,7 @@ dependencies = [
 
 [[package]]
 name = "porchlight"
-version = "1.1.1-m1"
+version = "1.1.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

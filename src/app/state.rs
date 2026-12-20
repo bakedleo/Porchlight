@@ -8,7 +8,7 @@ use crate::app::client::StreamPick;
 use crate::app::client::{Client, ConnConfig, ConnStatus, ToUi};
 use crate::app::sys::{self, mono_ms, now_ms};
 use crate::app::tray::{self, MenuItem, Status};
-use crate::app::ui_queue::{post, Cmd, WIN_RECTS, WORK_AREAS};
+use crate::app::ui_queue::{post, Cmd, StackInfo, STACK, WIN_RECTS, WORK_AREAS};
 use crate::app::updater::{self, UpdateMsg};
 use porchlight::core::events::{AlertChange, EventEngine};
 use porchlight::core::lifecycle::{PopupLife, Tick};
@@ -282,7 +282,7 @@ impl App {
                     log::warn!("clipboard: {e:#}");
                 }
             }
-            Cmd::Moved { view } => self.on_moved(view),
+            Cmd::Moved { view, slot } => self.on_moved(view, slot),
             Cmd::TrayMenu => self.show_tray_menu(),
             Cmd::TrayClick => self.toggle_flyout(),
             Cmd::BalloonClick => {
@@ -633,6 +633,21 @@ impl App {
         for (id, r) in self.stack.clone().into_iter().zip(rects) {
             self.with_view(id, |v| v.move_to(r, animate));
         }
+        // for drags: where the stack is and what size each window takes in it
+        let members: Vec<(isize, (i32, i32))> = self.stack.iter().zip(&sizes).map(|(id, z)| (self.views[id].borrow().hwnd.0 as isize, *z)).collect();
+        let all: Vec<(isize, (i32, i32))> = self
+            .views
+            .iter()
+            .filter_map(|(id, v)| {
+                let v = v.try_borrow().ok()?;
+                let in_stack = self.stack.contains(id);
+                let z = if in_stack { v.size } else { None }.unwrap_or_else(|| self.default_size(&v.camera_id, scale));
+                Some((v.hwnd.0 as isize, z))
+            })
+            .collect();
+        let corner = self.settings.windows.corner;
+        let reach = (48.0 * scale) as i32;
+        STACK.with(|s| *s.borrow_mut() = Some(StackInfo { work, corner, gap, reach, members, sizes: all }));
         self.sync_win_rects();
     }
 
@@ -902,8 +917,25 @@ impl App {
         }
     }
 
+    /// "Back to stack": a dragged-out window rejoins the stack at its end, at the default size.
+    fn back_to_stack(&mut self, id: u64) {
+        let Some(floating) = self.with_view(id, |v| v.floating && v.fullscreen.is_none()) else { return };
+        if !floating {
+            return;
+        }
+        self.with_view(id, |v| {
+            v.floating = false;
+            v.size = None;
+            v.invalidate();
+        });
+        self.stack.retain(|&i| i != id);
+        self.stack.push(id);
+        self.relayout_stack(true);
+    }
+
     fn on_button(&mut self, id: u64, btn: Btn) {
         match btn {
+            Btn::BackToStack => self.back_to_stack(id),
             Btn::Pin => {
                 // keep an alert's window: it stays after the alert
                 self.with_view(id, |v| {
@@ -995,8 +1027,8 @@ impl App {
 
     /// Right-click menu of a camera window.
     fn show_view_menu(&mut self, id: u64) {
-        let Some((permanent, muted, quality, qualities, on_top, fs, zoomed)) = self.with_view(id, |v| {
-            (v.permanent, v.muted, v.quality, v.qualities.clone(), v.on_top, v.fullscreen.is_some(), v.surface.as_ref().map(|s| s.zoom.is_zoomed()).unwrap_or(false))
+        let Some((permanent, muted, quality, qualities, on_top, fs, zoomed, floating)) = self.with_view(id, |v| {
+            (v.permanent, v.muted, v.quality, v.qualities.clone(), v.on_top, v.fullscreen.is_some(), v.surface.as_ref().map(|s| s.zoom.is_zoomed()).unwrap_or(false), v.floating)
         }) else {
             return;
         };
@@ -1014,6 +1046,7 @@ impl App {
             MenuItem::Sub { text: format!("Quality: {}\tH", quality.label()), items: q_items },
             if permanent { it(M_VIEW + 4, "Always on top\tT", on_top) } else { it(M_VIEW + 5, "Keep open\tP", false) },
             MenuItem::Item { id: M_VIEW + 6, text: "Reset zoom\t0".into(), enabled: zoomed, checked: false, bold: false },
+            MenuItem::Item { id: M_VIEW + 10, text: "Back to stack".into(), enabled: floating && !fs, checked: false, bold: false },
             MenuItem::Sep,
             it(M_VIEW + 7, "Open in UniFi Protect", false),
             it(M_VIEW + 8, "Open snapshots folder", false),
@@ -1039,6 +1072,7 @@ impl App {
                 return;
             }
             9 => Btn::Close,
+            10 => Btn::BackToStack,
             20..=22 => {
                 let q = StreamQuality::ALL[2 - (n - 20) as usize];
                 if let Some(cam) = self.with_view(id, |v| v.camera_id.clone()) {
@@ -1053,7 +1087,7 @@ impl App {
 
     /// The user moved or resized a window. Moving takes it out of the stack (it stays where it
     /// was put); resizing keeps that size until it closes. Either way it is kept open.
-    fn on_moved(&mut self, id: u64) {
+    fn on_moved(&mut self, id: u64, slot: Option<usize>) {
         let Some((before, after, fs, floating)) = self.with_view(id, |v| (v.placed, v.rect(), v.fullscreen.is_some(), v.floating)) else { return };
         if fs {
             return;
@@ -1061,6 +1095,22 @@ impl App {
         let tol = (6.0 * sys::scale_at(after)) as i32;
         let outcome = placement::classify_move(before, after, tol);
         if outcome == MoveOutcome::Unchanged {
+            return;
+        }
+        if let (Some(pos), MoveOutcome::DraggedOut) = (slot, outcome) {
+            // dropped near the stack: it joins there (a window from the stack keeps its size,
+            // one coming back from outside takes the default size, like a reopened one)
+            self.with_view(id, |v| {
+                v.make_permanent();
+                if v.floating {
+                    v.size = None;
+                }
+                v.floating = false;
+            });
+            self.stack.retain(|&i| i != id);
+            let pos = pos.min(self.stack.len());
+            self.stack.insert(pos, id);
+            self.relayout_stack(true);
             return;
         }
         self.with_view(id, |v| {
