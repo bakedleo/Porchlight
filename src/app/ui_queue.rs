@@ -30,6 +30,8 @@ pub enum Cmd {
     /// A talkback session for a call view is ready (or failed).
     Talkback { view: u64, result: Result<porchlight::core::protect::TalkbackSession, String> },
     MicLevel { level: f32 },
+    /// Up or Down in a camera window: change that camera's volume.
+    Volume { view: u64, up: bool },
     /// A click in the tray flyout.
     Flyout(crate::app::flyout::Hit),
     /// A camera picture for the tray flyout arrived.

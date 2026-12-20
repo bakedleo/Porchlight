@@ -317,6 +317,7 @@ impl App {
             ConnStatus::Error(e) => format!("Not connected: {e}"),
         };
         w.set_conn_status(s(&text));
+        w.set_welcome(matches!(self.status, ConnStatus::NotConfigured));
         w.set_conn_state(match &self.status {
             ConnStatus::Connected { .. } => 0,
             ConnStatus::Connecting { .. } => 1,

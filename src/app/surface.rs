@@ -151,6 +151,13 @@ impl Surface {
         self.notice = n.or_else(|| self.broken.clone());
     }
 
+    /// 0..=100 (mpv volume).
+    pub fn set_volume(&mut self, v: u32) {
+        if let Some(p) = &self.player {
+            p.set("volume", &v.min(100).to_string());
+        }
+    }
+
     pub fn set_muted(&mut self, m: bool) {
         self.muted = m;
         if let Some(p) = &self.player {

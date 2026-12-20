@@ -52,6 +52,8 @@ pub struct FlyState {
     pub viewer_open: bool,
     pub snooze: Option<String>,
     pub any_open: bool,
+    /// Not set up yet: the big button opens Settings.
+    pub setup: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -257,7 +259,13 @@ impl Fly {
         let a = l.all;
         let ac = if self.hover == Some(Hit::All) { crate::app::overlay::shade(p.accent, if p.dark { -0.08 } else { 0.1 }) } else { p.accent };
         g.round_rect(a.left, a.top, a.right - a.left, a.bottom - a.top, 6.0 * s, ac, 255);
-        let label = if self.state.viewer_open { "Close all cameras" } else { "All cameras" };
+        let label = if self.state.setup {
+            "Set up Porchlight"
+        } else if self.state.viewer_open {
+            "Close all cameras"
+        } else {
+            "All cameras"
+        };
         let lf = em(14.0, 600);
         let lw = measure(label, lf) + px(26.0, s);
         let lx = (a.left + a.right) / 2 - lw / 2;
@@ -278,7 +286,7 @@ impl Fly {
         }
         let g2 = G::new(dc);
         if self.state.cams.is_empty() {
-            txt(rect(l.pad, l.rows_top, l.w - l.pad, l.rows_top + l.row_h), "No cameras yet", em(13.0, 400), p.text_faint, DT_CENTER);
+            txt(rect(l.pad, l.rows_top, l.w - l.pad, l.rows_top + l.row_h), if self.state.setup { "Connect to your console to see cameras" } else { "No cameras yet" }, em(13.0, 400), p.text_faint, DT_CENTER);
         }
         for (i, c) in self.state.cams.iter().enumerate() {
             let r = self.row_rect(&l, i);

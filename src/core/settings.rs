@@ -226,6 +226,8 @@ pub struct Settings {
     pub quiet: Quiet,
     /// Folder for snapshots; empty = Pictures\Porchlight.
     pub snapshot_dir: String,
+    /// Sound volume per camera id, 0..=100 (missing = 100).
+    pub volumes: BTreeMap<String, u32>,
 }
 
 impl Default for Settings {
@@ -241,6 +243,7 @@ impl Default for Settings {
             updates: Updates::default(),
             quiet: Quiet::default(),
             snapshot_dir: String::new(),
+            volumes: BTreeMap::new(),
         }
     }
 }

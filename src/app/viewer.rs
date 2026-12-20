@@ -472,6 +472,12 @@ impl Viewer {
         self.render();
     }
 
+    pub fn set_volume(&mut self, camera: &str, vol: u32) {
+        for t in self.tiles.iter_mut().filter(|t| t.camera_id == camera) {
+            t.surface.set_volume(vol);
+        }
+    }
+
     pub fn toast(&mut self, i: usize, text: &str) {
         if let Some(t) = self.tiles.get_mut(i) {
             t.toast = Some((text.to_string(), mono_ms() + 2500));
@@ -683,6 +689,12 @@ unsafe extern "system" fn viewer_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         WM_SIZE => {
             push(Cmd::Viewer(ViewerCmd::Relayout));
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            // moved to a monitor with other scaling: take the size Windows suggests
+            let r = &*(lp.0 as *const RECT);
+            let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
             LRESULT(0)
         }
         WM_TIMER if wp.0 == TIMER_HOVER => {

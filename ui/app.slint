@@ -156,6 +156,7 @@ export component SettingsWindow inherits Window {
     in property <bool> password-saved;
     in property <string> conn-status;
     in property <int> conn-state: 1;
+    in property <bool> welcome;
     in property <string> fingerprints;
     callback save-connection();
     callback forget-pins();
@@ -313,7 +314,21 @@ export component SettingsWindow inherits Window {
                     alignment: start;
                     PageTitle { text: "Connection"; }
                     Rectangle { height: 8px; }
-                    Card {
+                    if root.welcome: Card {
+                        HorizontalLayout {
+                            padding: 20px;
+                            spacing: 18px;
+                            Image { source: @image-url("../assets/icon-64.png"); width: 48px; height: 48px; y: 0; }
+                            VerticalLayout {
+                                spacing: 6px;
+                                Text { text: "Welcome to Porchlight"; font-size: 18px; font-weight: 600; color: Look.text; }
+                                Text { text: "1.  Enter your UniFi console's address below (its LAN IP works best)."; color: Look.text; wrap: word-wrap; }
+                                Text { text: "2.  In Protect, open Settings > Control Plane > Integrations, create an API key, and paste it below."; color: Look.text; wrap: word-wrap; }
+                                Text { text: "3.  Click Save and connect. Porchlight then waits in the notification area: left-click its icon for your cameras. If you can't see the icon, open the ^ arrow next to the clock and drag it onto the taskbar."; color: Look.text; wrap: word-wrap; }
+                            }
+                        }
+                    }
+                    if !root.welcome: Card {
                         HorizontalLayout {
                             padding: 18px;
                             spacing: 14px;
@@ -795,7 +810,8 @@ export component SettingsWindow inherits Window {
                             Row { Text { text: "P / T"; color: Look.text; font-weight: 600; } Text { text: "Pin popup / keep on top"; color: Look.text-dim; } }
                             Row { Text { text: "+ / - / 0"; color: Look.text; font-weight: 600; } Text { text: "Zoom in, out, reset (or scroll)"; color: Look.text-dim; } }
                             Row { Text { text: "Esc / Ctrl+W"; color: Look.text; font-weight: 600; } Text { text: "Leave full screen / close"; color: Look.text-dim; } }
-                            Row { Text { text: "1 to 9, arrows"; color: Look.text; font-weight: 600; } Text { text: "All-camera viewer: enlarge a camera, step through them"; color: Look.text-dim; } }
+                            Row { Text { text: "Up / Down"; color: Look.text; font-weight: 600; } Text { text: "Volume for that camera (remembered)"; color: Look.text-dim; } }
+                            Row { Text { text: "1 to 9, Left / Right"; color: Look.text; font-weight: 600; } Text { text: "All cameras: enlarge a camera, step through them"; color: Look.text-dim; } }
                         }
                     }
                 }

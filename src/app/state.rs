@@ -277,6 +277,7 @@ impl App {
                 });
             }
             Cmd::ViewMenu { view } => self.show_view_menu(view),
+            Cmd::Volume { view, up } => self.change_volume(view, up),
             Cmd::Clipboard { dib, png } => {
                 if let Err(e) = crate::app::surface::set_clipboard_picture(tray::hwnd(), &dib, &png) {
                     log::warn!("clipboard: {e:#}");
@@ -337,7 +338,7 @@ impl App {
                     ConnStatus::Connecting { attempt } if *attempt <= 1 => (Status::Connecting, "Porchlight - connecting...".to_string()),
                     ConnStatus::Connecting { .. } => (Status::Connecting, "Porchlight - reconnecting...".to_string()),
                     ConnStatus::Error(e) => (Status::Error, format!("Porchlight - {e}")),
-                    ConnStatus::NotConfigured => (Status::Error, "Porchlight - not set up yet (right-click > Settings)".to_string()),
+                    ConnStatus::NotConfigured => (Status::Error, "Porchlight - not set up yet (click to set up)".to_string()),
                 };
                 if s == ConnStatus::NotConfigured && self.status != ConnStatus::NotConfigured && !self.args.demo {
                     // first start: show settings
@@ -427,6 +428,51 @@ impl App {
                 }
             }
             AlertChange::Ring { camera } => self.on_ring(&camera),
+        }
+    }
+
+    /// Up/Down in a camera window: 10% steps, remembered per camera. Turning it up unmutes.
+    fn change_tile_volume(&mut self, i: usize, up: bool) {
+        let Some(cam) = self.viewer.as_ref().and_then(|v| v.tiles.get(i)).map(|t| t.camera_id.clone()) else { return };
+        let cur = self.settings.volumes.get(&cam).copied().unwrap_or(100);
+        let new = if up { (cur + 10).min(100) } else { cur.saturating_sub(10) };
+        if new == 100 {
+            self.settings.volumes.remove(&cam);
+        } else {
+            self.settings.volumes.insert(cam.clone(), new);
+        }
+        self.save();
+        if let Some(v) = &mut self.viewer {
+            if up && v.tiles.get(i).map(|t| t.surface.muted).unwrap_or(false) {
+                v.toggle_audio(i);
+            }
+            v.set_volume(&cam, new);
+            v.toast(i, &format!("Volume {new}%"));
+        }
+    }
+
+    fn change_volume(&mut self, view: u64, up: bool) {
+        let Some(cam) = self.with_view(view, |v| v.camera_id.clone()) else { return };
+        let cur = self.settings.volumes.get(&cam).copied().unwrap_or(100);
+        let new = if up { (cur + 10).min(100) } else { cur.saturating_sub(10) };
+        if new == 100 {
+            self.settings.volumes.remove(&cam);
+        } else {
+            self.settings.volumes.insert(cam.clone(), new);
+        }
+        self.save();
+        let unmute = up && self.with_view(view, |v| v.muted).unwrap_or(false);
+        if unmute {
+            self.on_button(view, Btn::Mute);
+        }
+        self.with_view(view, |v| {
+            if let Some(s) = v.surface.as_mut() {
+                s.set_volume(new);
+            }
+            v.show_toast(&format!("Volume {new}%"), 1200);
+        });
+        if let Some(vw) = &mut self.viewer {
+            vw.set_volume(&cam, new);
         }
     }
 
@@ -584,6 +630,10 @@ impl App {
         v.muted = muted;
         v.hd = hd;
         let rc = camview::create(v, r, topmost, kind == Kind::Wall);
+        let vol = self.settings.volumes.get(camera).copied().unwrap_or(100);
+        if let Some(s) = rc.borrow_mut().surface.as_mut() {
+            s.set_volume(vol);
+        }
         self.views.insert(id, rc.clone());
         (id, rc)
     }
@@ -1245,6 +1295,10 @@ impl App {
         let (x, y, w, h) = self.settings.wall.viewer_rect;
         let r = if w > 0 { Some(Rect::new(x, y, w, h)) } else { None };
         let viewer = Viewer::open(&list, r, self.settings.wall.viewer_on_top);
+        let mut viewer = viewer;
+        for (cam, vol) in &self.settings.volumes {
+            viewer.set_volume(cam, *vol);
+        }
         self.viewer = Some(viewer);
         for (i, (id, _, _)) in list.iter().enumerate() {
             self.request_stream(VIEWER_BASE + i as u64, id, false);
@@ -1330,8 +1384,13 @@ impl App {
             0x31..=0x39 => v.enlarge(Some((k - 0x31) as usize)),
             0x61..=0x69 => v.enlarge(Some((k - 0x61) as usize)),
             0x30 | 0x60 => v.enlarge(None),
-            0x25 | 0x26 => v.step(-1),
-            0x27 | 0x28 => v.step(1),
+            0x25 => v.step(-1),
+            0x27 => v.step(1),
+            0x26 | 0x28 => {
+                if let Some(i) = focus {
+                    return self.change_tile_volume(i, k == 0x26);
+                }
+            }
             0x1B => {
                 if v.fullscreen.is_some() {
                     v.toggle_fullscreen();
@@ -1597,6 +1656,7 @@ impl App {
             viewer_open: self.viewer.is_some(),
             snooze,
             any_open: !self.alert_views.is_empty() || !self.wall_views.is_empty() || self.viewer.is_some(),
+            setup: matches!(self.status, ConnStatus::NotConfigured),
         }
     }
 
@@ -1657,7 +1717,11 @@ impl App {
             }
             Hit::All => {
                 flyout::hide();
-                self.toggle_viewer();
+                if matches!(self.status, ConnStatus::NotConfigured) {
+                    self.open_settings(0);
+                } else {
+                    self.toggle_viewer();
+                }
             }
             Hit::CloseAll => {
                 for v in self.alert_views.values().copied().collect::<Vec<_>>() {

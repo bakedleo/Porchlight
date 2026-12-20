@@ -836,6 +836,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 0x7A | 0x46 | 0x0D => push(Cmd::Button { view: id, btn: Btn::FullScreen }), // F11, F, Enter
                 0x4D => push(Cmd::Button { view: id, btn: Btn::Mute }),                     // M
+                0x26 => push(Cmd::Volume { view: id, up: true }),                           // Up
+                0x28 => push(Cmd::Volume { view: id, up: false }),                          // Down
                 0x53 | 0x43 if !ctrl || wp.0 == 0x43 => push(Cmd::Button { view: id, btn: Btn::Snapshot }), // S, Ctrl+C
                 0x48 => push(Cmd::Button { view: id, btn: Btn::Hd }),                       // H
                 0x54 | 0x50 => push(Cmd::Button { view: id, btn: if v.kind == Kind::Wall { Btn::OnTop } else { Btn::Pin } }), // T, P
