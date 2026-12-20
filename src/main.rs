@@ -17,7 +17,10 @@ mod app {
     pub mod demo;
     pub mod gdi;
     pub mod mpv;
+    pub mod flyout;
     pub mod overlay;
+    pub mod paint;
+    pub mod theme;
     pub mod state;
     pub mod surface;
     pub mod sys;
@@ -110,6 +113,7 @@ fn main() {
     );
 
 
+    app::theme::allow_dark_menus();
     app::tray::create();
     let first_run = !app::sys::config_dir().join("settings.json").exists();
     let demo = args.demo;
@@ -159,6 +163,7 @@ fn run_script(script: &str) {
         let (name, arg) = (name.trim().to_string(), arg.trim().to_string());
         slint::Timer::single_shot(std::time::Duration::from_millis(at), move || match name.as_str() {
             "menu" => push(Cmd::Menu(arg.parse().unwrap_or(0))),
+            "trayclick" => push(Cmd::TrayClick),
             "hotkey" => push(Cmd::Hotkey(arg.parse().unwrap_or(0))),
             "traymenu" => {
                 let (x, y) = arg.split_once('x').map(|(x, y)| (x.parse().unwrap_or(800), y.parse().unwrap_or(600))).unwrap_or((800, 600));

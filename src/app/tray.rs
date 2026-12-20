@@ -310,3 +310,14 @@ unsafe extern "system" fn end_menu_timer(h: HWND, _: u32, id: usize, _: u32) {
     let _ = KillTimer(h, id);
     let _ = EndMenu();
 }
+
+/// Where the tray icon is on screen, when Windows says (it may be in the overflow area).
+pub fn icon_rect() -> Option<porchlight::core::placement::Rect> {
+    let hwnd = hwnd();
+    let id = NOTIFYICONIDENTIFIER { cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32, hWnd: hwnd, uID: TRAY_ID, ..Default::default() };
+    let r = unsafe { Shell_NotifyIconGetRect(&id) }.ok()?;
+    if r.right <= r.left {
+        return None;
+    }
+    Some(porchlight::core::placement::Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top))
+}

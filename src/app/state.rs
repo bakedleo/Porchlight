@@ -1,6 +1,7 @@
 //! The app: owns settings, the Protect client, the popups, wall, viewer, doorbell call and
 //! updates, and handles every queued command on the UI thread.
 
+use crate::app::flyout::{self, FlyCam, FlyState, StatusKind};
 use crate::app::audio::{self, Mic, Sound};
 use crate::app::camview::{self, Btn, CallState, Kind, View, ViewRc};
 use crate::app::client::{Client, ConnConfig, ConnStatus, ToUi};
@@ -119,6 +120,8 @@ pub struct App {
     /// Camera window / viewer tile whose right-click menu is open.
     menu_view: Option<u64>,
     menu_tile: Option<usize>,
+    fly_thumbs: HashMap<String, (std::rc::Rc<flyout::Thumb>, u64)>,
+    fly_fetching: std::collections::HashSet<String>,
 }
 
 fn local_week_minute() -> (u8, u16) {
@@ -180,6 +183,8 @@ impl App {
             speaker_devices: vec![],
             menu_view: None,
             menu_tile: None,
+            fly_thumbs: HashMap::new(),
+            fly_fetching: Default::default(),
         };
         if demo {
             app.demo = Some(crate::app::demo::Demo::new());
@@ -243,7 +248,19 @@ impl App {
     // ---------------------------------------------------------------- command dispatch
 
     pub fn handle(&mut self, cmd: Cmd) {
+        let refresh = !matches!(cmd, Cmd::MicLevel { .. } | Cmd::Moved { .. } | Cmd::TrayClick);
+        self.handle_inner(cmd);
+        if refresh && flyout::is_open() {
+            flyout::update(self.fly_state());
+        }
+    }
+
+    fn handle_inner(&mut self, cmd: Cmd) {
         match cmd {
+            Cmd::Flyout(hit) => self.on_flyout(hit),
+            Cmd::FlyThumb { camera, thumb } => {
+                self.fly_thumbs.insert(camera, (std::rc::Rc::new(thumb), mono_ms()));
+            }
             Cmd::Client(m) => self.on_client(m),
             Cmd::Button { view, btn } => self.on_button(view, btn),
             Cmd::Talk { view, down } => {
@@ -267,7 +284,7 @@ impl App {
             }
             Cmd::Moved { view } => self.on_moved(view),
             Cmd::TrayMenu => self.show_tray_menu(),
-            Cmd::TrayClick => self.show_camera_menu(),
+            Cmd::TrayClick => self.toggle_flyout(),
             Cmd::BalloonClick => {
                 if let Some(c) = self.last_toast_camera.clone() {
                     self.open_live(&c);
@@ -1488,20 +1505,172 @@ impl App {
         tray::show_menu(items);
     }
 
-    /// Left-click menu: All cameras, then each camera to open it live in its own window.
-    fn show_camera_menu(&mut self) {
-        let mut items = vec![
-            MenuItem::Item { id: M_ALL, text: "All cameras".into(), enabled: !self.cameras.is_empty(), checked: self.viewer.is_some(), bold: true },
-            MenuItem::Sep,
-        ];
-        for (i, c) in self.sorted_cameras().iter().enumerate() {
-            items.push(MenuItem::Item { id: M_LIVE_CAM + i as u32, text: c.name.clone(), enabled: c.connected, checked: self.alert_views.contains_key(&c.id), bold: false });
+    // ---------------------------------------------------------------- tray flyout
+
+    fn toggle_flyout(&mut self) {
+        if flyout::is_open() {
+            flyout::hide();
+            return;
         }
-        if self.cameras.is_empty() {
-            let why = if matches!(self.status, ConnStatus::Connected { .. }) { "(no cameras)" } else { "(not connected)" };
-            items.push(MenuItem::Item { id: 0, text: why.into(), enabled: false, checked: false, bold: false });
+        if flyout::just_hidden() {
+            // this click is the one that closed it
+            return;
         }
-        tray::show_menu(items);
+        flyout::show(self.fly_state(), tray::icon_rect());
+        self.fetch_fly_thumbs();
+    }
+
+    fn fly_state(&self) -> FlyState {
+        let now = now_ms();
+        let cams = self
+            .sorted_cameras()
+            .iter()
+            .map(|c| {
+                let last = self.history.iter().find(|e| e.camera_id == c.id);
+                let detail = match last {
+                    Some(e) if now - e.when_ms < 24 * 3600_000 => {
+                        let what = e.types.first().map(|t| t.label().to_string()).unwrap_or_else(|| "Motion".into());
+                        format!("{what} {}", ago(now - e.when_ms))
+                    }
+                    _ => {
+                        if c.model.is_empty() {
+                            "Camera".to_string()
+                        } else {
+                            c.model.clone()
+                        }
+                    }
+                };
+                FlyCam {
+                    id: c.id.clone(),
+                    name: c.name.clone(),
+                    detail,
+                    connected: c.connected,
+                    open: self.alert_views.contains_key(&c.id) || self.wall_views.contains_key(&c.id),
+                    thumb: self.fly_thumbs.get(&c.id).map(|(t, _)| t.clone()),
+                }
+            })
+            .collect();
+        let (status, status_kind) = match &self.status {
+            ConnStatus::Connected { address, .. } => {
+                let host = address.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_string();
+                let n = self.cameras.iter().filter(|c| c.connected).count();
+                (format!("{n} of {} cameras online · {host}", self.cameras.len()), StatusKind::Ok)
+            }
+            ConnStatus::Connecting { .. } => ("Connecting…".to_string(), StatusKind::Busy),
+            ConnStatus::Error(e) => (format!("Not connected: {}", e.chars().take(48).collect::<String>()), StatusKind::Bad),
+            ConnStatus::NotConfigured => ("Not set up. Open Settings to connect.".to_string(), StatusKind::Bad),
+        };
+        let snooze = match self.snooze {
+            Snooze::Off => None,
+            Snooze::Forever => Some("Resume alerts".to_string()),
+            Snooze::Until(t) => Some(format!("Snoozed {} min", t.saturating_sub(mono_ms()).div_ceil(60_000))),
+        };
+        FlyState {
+            cams,
+            status,
+            status_kind,
+            viewer_open: self.viewer.is_some(),
+            snooze,
+            any_open: !self.alert_views.is_empty() || !self.wall_views.is_empty() || self.viewer.is_some(),
+        }
+    }
+
+    /// Fetches a fresh picture of each camera for the flyout (at most once a minute each).
+    fn fetch_fly_thumbs(&mut self) {
+        let now = mono_ms();
+        for (i, c) in self.sorted_cameras().into_iter().enumerate() {
+            if !c.connected || self.fly_fetching.contains(&c.id) {
+                continue;
+            }
+            if let Some((_, at)) = self.fly_thumbs.get(&c.id) {
+                if now.saturating_sub(*at) < 60_000 {
+                    continue;
+                }
+            }
+            if self.demo.is_some() {
+                let thumb = demo_thumb(i);
+                self.fly_thumbs.insert(c.id.clone(), (std::rc::Rc::new(thumb), now));
+                continue;
+            }
+            self.fly_fetching.insert(c.id.clone());
+            let cam = c.id.clone();
+            self.client.with_session(
+                move |s| async move { s.snapshot(&cam).await.map(|b| (b, cam)) },
+                move |r| match r {
+                    Ok((bytes, cam)) => {
+                        std::thread::spawn(move || match decode_thumb(&bytes, 320) {
+                            Some(thumb) => post(Cmd::FlyThumb { camera: cam, thumb }),
+                            None => post(Cmd::FlyThumb { camera: cam, thumb: flyout::Thumb { w: 0, h: 0, bgra: vec![] } }),
+                        });
+                    }
+                    Err(e) => log::debug!("flyout picture: {e:#}"),
+                },
+            );
+        }
+        if self.demo.is_some() && flyout::is_open() {
+            flyout::update(self.fly_state());
+        }
+    }
+
+    fn on_flyout(&mut self, hit: flyout::Hit) {
+        use flyout::Hit;
+        match hit {
+            Hit::Cam(i) => {
+                let cams = self.sorted_cameras();
+                let Some(c) = cams.get(i) else { return };
+                if !c.connected {
+                    return;
+                }
+                let id = c.id.clone();
+                if let Some(&v) = self.alert_views.get(&id) {
+                    self.close_view(v);
+                } else if self.wall_views.contains_key(&id) {
+                    self.toggle_wall_camera(&id);
+                } else {
+                    self.toggle_wall_camera(&id);
+                }
+            }
+            Hit::All => {
+                flyout::hide();
+                self.toggle_viewer();
+            }
+            Hit::CloseAll => {
+                for v in self.alert_views.values().copied().collect::<Vec<_>>() {
+                    self.close_view(v);
+                }
+                if !self.wall_views.is_empty() {
+                    self.hide_wall();
+                }
+                if self.viewer.is_some() {
+                    self.toggle_viewer();
+                }
+            }
+            Hit::Snooze => {
+                if self.snooze != Snooze::Off {
+                    self.set_snooze(Snooze::Off);
+                } else {
+                    flyout::hide();
+                    self.show_snooze_menu();
+                }
+            }
+            Hit::History => {
+                flyout::hide();
+                self.open_history();
+            }
+            Hit::Settings => {
+                flyout::hide();
+                self.open_settings(0);
+            }
+        }
+    }
+
+    fn show_snooze_menu(&mut self) {
+        tray::show_menu(vec![
+            MenuItem::Item { id: 0, text: "Snooze alerts for".into(), enabled: false, checked: false, bold: false },
+            MenuItem::Item { id: M_SNOOZE_15, text: "15 minutes".into(), enabled: true, checked: false, bold: false },
+            MenuItem::Item { id: M_SNOOZE_60, text: "1 hour".into(), enabled: true, checked: false, bold: false },
+            MenuItem::Item { id: M_SNOOZE_FOREVER, text: "Until I resume".into(), enabled: true, checked: false, bold: false },
+        ]);
     }
 
     fn sorted_cameras(&self) -> Vec<Camera> {
@@ -1854,4 +2023,50 @@ pub fn conn_config(s: &Settings) -> ConnConfig {
         password: sys::unprotect(&c.password_enc).unwrap_or_default(),
         pinned: c.pinned.clone(),
     }
+}
+
+fn ago(ms: i64) -> String {
+    let m = ms / 60_000;
+    if m < 1 {
+        "just now".into()
+    } else if m < 60 {
+        format!("{m} min ago")
+    } else if m < 24 * 60 {
+        format!("{} h ago", m / 60)
+    } else {
+        format!("{} d ago", m / 1440)
+    }
+}
+
+/// Decodes a JPEG and shrinks it to `max_w` wide, as top-down BGRA for the flyout.
+fn decode_thumb(bytes: &[u8], max_w: u32) -> Option<flyout::Thumb> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let img = if img.width() > max_w { img.resize(max_w, max_w * img.height() / img.width().max(1), image::imageops::FilterType::Triangle) } else { img };
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let mut bgra = rgba.into_raw();
+    for p in bgra.chunks_exact_mut(4) {
+        p.swap(0, 2);
+    }
+    Some(flyout::Thumb { w: w as i32, h: h as i32, bgra })
+}
+
+/// A made-up picture for the demo cameras.
+fn demo_thumb(i: usize) -> flyout::Thumb {
+    let (w, h) = (160i32, 90i32);
+    let palette = [(0x2d6a4f, 0x95d5b2), (0x1d3557, 0x89c2d9), (0x6a4c93, 0xf2c4ce), (0x8d5524, 0xf4d58d), (0x264653, 0xe9c46a), (0x3d405b, 0xe07a5f), (0x355070, 0xeaac8b)];
+    let (a, b) = palette[i % palette.len()];
+    let mut bgra = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let t = (y as f32 / h as f32) * 0.8 + (x as f32 / w as f32) * 0.2;
+            let ch = |s: u32| -> u8 {
+                let ca = ((a >> s) & 0xff) as f32;
+                let cb = ((b >> s) & 0xff) as f32;
+                (cb + (ca - cb) * t) as u8
+            };
+            bgra.extend_from_slice(&[ch(0), ch(8), ch(16), 255]);
+        }
+    }
+    flyout::Thumb { w, h, bgra }
 }
