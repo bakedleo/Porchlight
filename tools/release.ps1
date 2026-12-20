@@ -1,7 +1,7 @@
 # Builds, signs and publishes a Porchlight release on git.szehner.com.
 #   tools/release.ps1 -Notes notes.md              version from Cargo.toml; "-mN" versions go out as pre-releases
 #   tools/release.ps1 -Notes notes.md -DryRun      build, zip and sign only (dist\)
-# Needs: the release key (tools/release-key.ps1 -New, once), libmpv-2.dll in ..\porchlight-deps\mpv,
+# Run with PowerShell 7 (pwsh). Needs: the release key (tools/release-key.ps1 -New, once), libmpv-2.dll in ..\porchlight-deps\mpv,
 # and the Forgejo token in ~/.ssh/forgejo_claude.token (never printed).
 param([Parameter(Mandatory)] [string]$Notes, [switch]$DryRun, [string]$MpvDir)
 $ErrorActionPreference = "Stop"
@@ -50,7 +50,7 @@ $body = @{
     tag_name         = $tag
     target_commitish = "main"
     name             = "Porchlight $version"
-    body             = (Get-Content $Notes -Raw)
+    body             = [IO.File]::ReadAllText((Resolve-Path $Notes))
     prerelease       = $pre
     draft            = $false
 } | ConvertTo-Json
