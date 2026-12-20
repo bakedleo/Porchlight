@@ -3641,6 +3641,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "hex",
+ "image",
  "libloading",
  "log",
  "minisign-verify",

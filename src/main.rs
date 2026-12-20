@@ -17,7 +17,9 @@ mod app {
     pub mod demo;
     pub mod gdi;
     pub mod mpv;
+    pub mod overlay;
     pub mod state;
+    pub mod surface;
     pub mod sys;
     pub mod tls;
     pub mod tray;

@@ -1,11 +1,14 @@
-//! A camera window: alert popup, doorbell call popup or camera-wall tile. Borderless, always on
-//! top, live video from libmpv in a child window, chrome drawn with GDI.
+//! A camera window: alert popup, doorbell call or camera window ("wall" window). The video
+//! fills the window; the controls float over it and fade out when the mouse is away or still.
+//! Drag anywhere to move, drag the edges to resize (the picture's shape is kept), wheel to zoom,
+//! double-click for full screen, right-click for every action.
 //! The window procedure never touches app state directly: it queues `Cmd`s for the app.
 
-use crate::app::gdi::{self, color, glyph, Fonts};
-use crate::app::mpv::Player;
+use crate::app::overlay::{self, glyph, rect, Align, BtnState, Font, Scene, AMBER, AMBER_TEXT, BLACK, GREEN, ORANGE, RED, WHITE};
+use crate::app::surface::{Surface, WM_MPV};
 use crate::app::sys::{mono_ms, wide};
 use crate::app::ui_queue::{push, Cmd};
+use porchlight::core::layout::{fit_by_priority, keep_aspect, Edge};
 use porchlight::core::lifecycle::PopupLife;
 use porchlight::core::model::AlertType;
 use porchlight::core::placement::Rect;
@@ -17,30 +20,16 @@ use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-pub const WM_MPV: u32 = WM_APP + 1;
+pub use crate::app::overlay::Btn;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Alert,
     Call,
     Wall,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Btn {
-    Pin,
-    Mute,
-    Hd,
-    Open,
-    Close,
-    Answer,
-    Ignore,
-    MuteMic,
-    Talk,
-    HangUp,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -55,42 +44,55 @@ pub struct View {
     pub kind: Kind,
     pub camera_id: String,
     pub camera_name: String,
+    pub portrait: bool,
     pub chips: Vec<AlertType>,
     pub life: Option<PopupLife>,
     pub muted: bool,
     pub hd: bool,
     pub call: Option<CallState>,
-    /// Shown over the video area until mpv shows a picture (connecting, errors).
-    pub notice: Option<String>,
     pub mic_level: f32,
     pub flash_until: u64,
     pub hovered: bool,
-    hot: Option<Btn>,
-    pressed: Option<Btn>,
-    pub player: Option<Player>,
-    pub video: HWND,
+    pub surface: Option<Surface>,
     pub hwnd: HWND,
-    fonts: Option<Fonts>,
     pub opened_seq: u64,
     /// Rect the user gave it by moving/resizing (alerts: remembered size per camera).
     pub user_sized: bool,
-    pub stream_url: Option<String>,
-    pub retry_at: Option<u64>,
-    /// Set while a stream is loading; a watchdog acts if no picture comes.
-    pub waiting_since: Option<u64>,
+    pub on_top: bool,
+    pub fullscreen: Option<RECT>,
+    /// Short message over the picture (e.g. "Snapshot saved") and when it goes.
+    pub toast: Option<(String, u64)>,
+    hot: Option<Btn>,
+    pressed: Option<Btn>,
+    drag: Option<Drag>,
+    last_cursor: POINT,
+    last_move: u64,
+    last_inside: u64,
+    controls: bool,
+    scene: Option<Scene>,
+    border: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Drag {
+    start: POINT,
+    last: POINT,
+    panning: bool,
 }
 
 pub type ViewRc = Rc<RefCell<View>>;
 
 const CLASS: &str = "PorchlightCamView";
-const VIDEO_CLASS: &str = "PorchlightVideo";
-
-thread_local! {
-    static REGISTERED: RefCell<bool> = const { RefCell::new(false) };
-}
+const TIMER_HOVER: usize = 1;
+/// Controls hide this long after the mouse stops moving over the picture.
+const IDLE_HIDE_MS: u64 = 2600;
+const BORDER_DEFAULT: u32 = 0xFFFF_FFFF;
+const BORDER_NONE: u32 = 0xFFFF_FFFE;
 
 pub fn register() {
-    REGISTERED.with(|r| {
+    crate::app::surface::register();
+    thread_local!(static DONE: RefCell<bool> = const { RefCell::new(false) });
+    DONE.with(|r| {
         if *r.borrow() {
             return;
         }
@@ -99,28 +101,16 @@ pub fn register() {
             let cls = wide(CLASS);
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                style: CS_DBLCLKS | CS_HREDRAW | CS_VREDRAW,
+                style: CS_DBLCLKS,
                 lpfnWndProc: Some(wndproc),
                 hInstance: hinst.into(),
                 hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-                hbrBackground: HBRUSH::default(),
+                hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
                 lpszClassName: PCWSTR(cls.as_ptr()),
                 hIcon: crate::app::tray::app_icon(),
                 ..Default::default()
             };
             RegisterClassExW(&wc);
-            let vcls = wide(VIDEO_CLASS);
-            let vc = WNDCLASSEXW {
-                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                style: CS_DBLCLKS,
-                lpfnWndProc: Some(video_proc),
-                hInstance: hinst.into(),
-                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-                hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
-                lpszClassName: PCWSTR(vcls.as_ptr()),
-                ..Default::default()
-            };
-            RegisterClassExW(&vc);
         }
         *r.borrow_mut() = true;
     });
@@ -133,26 +123,31 @@ impl View {
             kind,
             camera_id: camera_id.into(),
             camera_name: camera_name.into(),
+            portrait: false,
             chips: vec![],
             life: None,
             muted: true,
             hd: false,
             call: None,
-            notice: Some("Connecting...".into()),
             mic_level: 0.0,
             flash_until: 0,
             hovered: false,
-            hot: None,
-            pressed: None,
-            player: None,
-            video: HWND::default(),
+            surface: None,
             hwnd: HWND::default(),
-            fonts: None,
             opened_seq: 0,
             user_sized: false,
-            stream_url: None,
-            retry_at: None,
-            waiting_since: None,
+            on_top: true,
+            fullscreen: None,
+            toast: None,
+            hot: None,
+            pressed: None,
+            drag: None,
+            last_cursor: POINT::default(),
+            last_move: 0,
+            last_inside: 0,
+            controls: false,
+            scene: None,
+            border: 0,
         }
     }
 
@@ -163,274 +158,264 @@ impl View {
         unsafe { GetDpiForWindow(self.hwnd) as f32 / 96.0 }
     }
 
-    fn header_h(&self, s: f32) -> i32 {
-        ((if self.kind == Kind::Wall { 30.0 } else { 40.0 }) * s) as i32
+    /// Width / height of the picture (a guess until the stream reports it).
+    pub fn aspect(&self) -> f64 {
+        self.surface.as_ref().map(|s| s.aspect).unwrap_or(if self.portrait { 0.75 } else { 16.0 / 9.0 })
     }
 
-    fn footer_h(&self, s: f32) -> i32 {
-        let v = match (&self.kind, &self.call) {
-            (Kind::Wall, _) => 0.0,
-            (_, Some(CallState::Ringing { .. })) | (_, Some(CallState::InCall { .. })) => 64.0,
-            _ => 32.0,
+    fn call_active(&self) -> bool {
+        matches!(self.call, Some(CallState::Ringing { .. }) | Some(CallState::InCall { .. }))
+    }
+
+    fn st(&self, b: Btn) -> BtnState {
+        let pinned = self.life.as_ref().map(|l| l.pinned).unwrap_or(false);
+        let on = match b {
+            Btn::Pin => pinned,
+            Btn::OnTop => self.on_top,
+            Btn::Hd => self.hd,
+            Btn::MuteMic => matches!(self.call, Some(CallState::InCall { mic_muted: true, .. })),
+            Btn::Talk => matches!(self.call, Some(CallState::InCall { talking: true, .. })),
+            _ => false,
         };
-        (v * s) as i32
+        BtnState { hot: self.hot == Some(b), pressed: self.pressed == Some(b), on }
     }
 
-    fn border(&self, s: f32) -> i32 {
-        ((if self.kind == Kind::Wall { 2.0 } else { 3.0 }) * s).max(2.0) as i32
+    /// Redraws the overlay (cheap: mpv only gets it when it changed).
+    pub fn invalidate(&mut self) {
+        self.render();
     }
 
-    /// Extra height around the video for a given video height.
-    pub fn chrome_h(&self, s: f32) -> i32 {
-        self.header_h(s) + self.footer_h(s) + 2 * self.border(s)
-    }
-
-    pub fn chrome_w(&self, s: f32) -> i32 {
-        2 * self.border(s)
-    }
-
-    pub fn video_rect(&self, w: i32, h: i32) -> RECT {
-        let s = self.scale();
-        let b = self.border(s);
-        gdi::rect(b, b + self.header_h(s), w - b, h - b - self.footer_h(s))
-    }
-
-    fn header_buttons(&self) -> Vec<Btn> {
-        match self.kind {
-            Kind::Alert => vec![Btn::Pin, Btn::Mute, Btn::Hd, Btn::Open, Btn::Close],
-            Kind::Call => match self.call {
-                Some(CallState::InCall { .. }) => vec![Btn::Hd, Btn::Open, Btn::Close],
-                Some(CallState::Ringing { .. }) => vec![Btn::Open, Btn::Close],
-                _ => vec![Btn::Pin, Btn::Mute, Btn::Hd, Btn::Open, Btn::Close],
-            },
-            Kind::Wall => vec![Btn::Mute, Btn::Hd, Btn::Close],
-        }
-    }
-
-    fn footer_buttons(&self) -> Vec<Btn> {
-        match &self.call {
-            Some(CallState::Ringing { .. }) => vec![Btn::Answer, Btn::Ignore],
-            Some(CallState::InCall { push_to_talk, .. }) => {
-                if *push_to_talk {
-                    vec![Btn::MuteMic, Btn::Talk, Btn::HangUp]
-                } else {
-                    vec![Btn::MuteMic, Btn::HangUp]
-                }
-            }
-            _ => vec![],
-        }
-    }
-
-    /// Button rectangles for the current size.
-    pub fn buttons(&self, w: i32, h: i32) -> Vec<(Btn, RECT)> {
-        let s = self.scale();
-        let b = self.border(s);
-        let hh = self.header_h(s);
-        let bs = ((if self.kind == Kind::Wall { 26.0 } else { 32.0 }) * s) as i32;
-        let mut out = vec![];
-        let mut x = w - b - (4.0 * s) as i32;
-        let y = b + (hh - bs) / 2;
-        for btn in self.header_buttons().into_iter().rev() {
-            x -= bs;
-            out.push((btn, gdi::rect(x, y, x + bs, y + bs)));
-            x -= (2.0 * s) as i32;
-        }
-        let fb = self.footer_buttons();
-        if !fb.is_empty() {
-            let fh = self.footer_h(s);
-            let pad = (12.0 * s) as i32;
-            let top = h - b - fh + (10.0 * s) as i32;
-            let bottom = h - b - (10.0 * s) as i32;
-            let in_call = matches!(self.call, Some(CallState::InCall { .. }));
-            // in a call the left part shows the mic meter
-            let left = if in_call { b + (w / 3).min((150.0 * s) as i32) } else { b + pad };
-            let right = w - b - pad;
-            let gap = (8.0 * s) as i32;
-            let n = fb.len() as i32;
-            let bw = (right - left - gap * (n - 1)) / n;
-            for (i, btn) in fb.into_iter().enumerate() {
-                let l = left + i as i32 * (bw + gap);
-                out.push((btn, gdi::rect(l, top, l + bw, bottom)));
-            }
-        }
-        out
-    }
-
-    fn border_color(&self, now: u64) -> COLORREF {
-        if self.flash_until > now {
-            return if (now / 400) % 2 == 0 { color::ORANGE } else { color::AMBER_DIM };
-        }
-        match self.kind {
-            Kind::Wall => color::LINE,
-            Kind::Call if matches!(self.call, Some(CallState::Ringing { .. }) | Some(CallState::InCall { .. })) => color::GREEN,
-            _ => match &self.life {
-                Some(l) if l.pinned => color::BLUE,
-                Some(l) if l.is_active() => color::AMBER,
-                Some(_) => color::AMBER_DIM,
-                None => color::LINE,
-            },
-        }
-    }
-
-    fn paint(&mut self, dc: HDC, w: i32, h: i32) {
+    fn render(&mut self) {
+        let Some(surf) = &self.surface else { return };
+        let (w, h) = (surf.w, surf.h);
         let now = mono_ms();
         let s = self.scale();
-        if self.fonts.as_ref().map(|f| (f.scale - s).abs() > 0.01).unwrap_or(true) {
-            self.fonts = Some(Fonts::new(s));
-        }
-        let f = self.fonts.as_ref().unwrap();
-        let b = self.border(s);
-        let hh = self.header_h(s);
-        let bc = self.border_color(now);
-        gdi::fill(dc, gdi::rect(0, 0, w, h), bc);
-        gdi::fill(dc, gdi::rect(b, b, w - b, h - b), color::BG);
+        let mut sc = Scene::new(w, h, s);
+        let call_active = self.call_active();
+        let controls = self.controls || call_active;
+        let pad = sc.px(10.0);
+        let bs = sc.px(34.0).max(22);
+        let gap = sc.px(6.0);
+        let ringing = matches!(self.call, Some(CallState::Ringing { .. }));
 
-        // header: dot, name, chips
-        let mut x = b + (12.0 * s) as i32;
-        let cy = b + hh / 2;
-        let dot = match &self.call {
-            Some(CallState::Ringing { .. }) | Some(CallState::InCall { .. }) => color::GREEN,
-            _ => bc,
-        };
-        if self.kind != Kind::Wall {
-            gdi::ellipse(dc, x + (4.0 * s) as i32, cy, (4.5 * s) as i32, dot);
-            x += (16.0 * s) as i32;
+        // attention frames
+        if self.flash_until > now && (now / 400) % 2 == 0 {
+            let t = sc.px(4.0);
+            frame(&mut sc, ORANGE, t, 1.0);
         }
-        let btns = self.buttons(w, h);
-        let first_btn_x = btns.iter().filter(|(_, r)| r.top < b + hh).map(|(_, r)| r.left).min().unwrap_or(w - b);
-        let name_w = gdi::text_width(dc, f.title, &self.camera_name).min(first_btn_x - x - (8.0 * s) as i32).max(0);
-        gdi::text(dc, f.title, &self.camera_name, gdi::rect(x, b, x + name_w, b + hh), color::TEXT, gdi::LEFT_MID);
-        x += name_w + (8.0 * s) as i32;
-        let mut chips: Vec<(String, COLORREF, COLORREF)> = self.chips.iter().map(|t| (t.chip().to_string(), color::CHIP_BG, color::CHIP_TEXT)).collect();
+        if ringing {
+            let pulse = 0.55 + 0.45 * ((now % 1200) as f32 / 1200.0 * std::f32::consts::TAU).sin().abs();
+            let t = sc.px(4.0);
+            frame(&mut sc, GREEN, t, pulse);
+        }
+        if controls {
+            sc.grad(rect(0, 0, w, sc.px(78.0)), BLACK, 0.6, 0.0);
+            sc.grad(rect(0, h - sc.px(96.0), w, h), BLACK, 0.0, 0.7);
+        }
+
+        // top row: close on the right, label on the left
+        let mut right_limit = w - pad;
+        if controls {
+            let r = rect(w - pad - bs, pad, w - pad, pad + bs);
+            sc.icon_button(Btn::Close, r, glyph::CLOSE, self.st(Btn::Close));
+            right_limit = r.left - gap;
+        }
+        let pinned = self.life.as_ref().map(|l| l.pinned).unwrap_or(false);
+        let alerting = self.life.as_ref().map(|l| l.is_active()).unwrap_or(false);
+        if controls || self.kind != Kind::Wall || self.surface.as_ref().map(|s| s.zoom.is_zoomed()).unwrap_or(false) {
+            let mut chips: Vec<(String, u32, f32, u32)> = vec![];
+            match &self.call {
+                Some(CallState::Ringing { .. }) => chips.push(("Ringing".into(), GREEN, 1.0, WHITE)),
+                Some(CallState::InCall { since, .. }) => {
+                    let t = now.saturating_sub(*since) / 1000;
+                    chips.push((format!("On call {}:{:02}", t / 60, t % 60), GREEN, 1.0, WHITE));
+                }
+                _ => {
+                    for c in &self.chips {
+                        chips.push((c.chip().to_string(), AMBER, if alerting || pinned { 1.0 } else { 0.75 }, AMBER_TEXT));
+                    }
+                }
+            }
+            if let Some(z) = self.surface.as_ref().map(|s| s.zoom).filter(|z| z.is_zoomed()) {
+                chips.push((format!("{:.1}\u{00D7}", z.z), WHITE, 0.25, WHITE));
+            }
+            let name_font = Font::text(16.0 * s, 600);
+            let chip_px = 12.0 * s;
+            let cy = pad + bs / 2;
+            let dot = self.kind != Kind::Wall;
+            let dot_w = if dot { sc.px(14.0) } else { 0 };
+            let name_w = overlay::measure(&self.camera_name, name_font);
+            let chip_ws: Vec<i32> = chips.iter().map(|c| overlay::measure(&c.0, Font::text(chip_px, 600)) + (chip_px * 1.3) as i32).collect();
+            let mut total = dot_w + name_w + chip_ws.iter().map(|w| w + sc.px(6.0)).sum::<i32>();
+            let x0 = pad + if controls { sc.px(4.0) } else { sc.px(10.0) };
+            let max_w = right_limit - x0;
+            if !controls {
+                total = total.min(max_w);
+                sc.fill(rect(pad, pad + sc.px(3.0), x0 + total + sc.px(10.0), pad + bs - sc.px(3.0)), bs, BLACK, 0.5);
+            }
+            let mut x = x0;
+            if dot {
+                let c = if call_active { overlay::GREEN_LIGHT } else if pinned { overlay::BLUE } else if alerting { AMBER } else { 0x9ca3af };
+                let d = sc.px(8.0);
+                sc.fill(rect(x, cy - d / 2, x + d, cy - d / 2 + d), d, c, 1.0);
+                x += dot_w;
+            }
+            let room_for_name = (right_limit - x).max(0);
+            sc.text(rect(x, pad, x + name_w.min(room_for_name), pad + bs), &self.camera_name, name_font, WHITE, 1.0, Align::Left, controls);
+            x += name_w.min(room_for_name) + sc.px(12.0);
+            for (c, cw) in chips.iter().zip(chip_ws) {
+                if x + cw > right_limit {
+                    break;
+                }
+                sc.chip(x, cy, &c.0, c.1, c.2, c.3, chip_px);
+                x += cw + sc.px(6.0);
+            }
+        }
+
+        // bottom: call controls (always while ringing / in a call) or the button bar
+        let by = h - pad - bs;
         match &self.call {
-            Some(CallState::Ringing { .. }) => chips = vec![("Ringing".into(), color::GREEN_CHIP_BG, color::GREEN_CHIP_TEXT)],
-            Some(CallState::InCall { since, .. }) => {
-                let t = now.saturating_sub(*since) / 1000;
-                chips = vec![(format!("On call {}:{:02}", t / 60, t % 60), color::GREEN_CHIP_BG, color::GREEN_CHIP_TEXT)];
+            Some(CallState::Ringing { .. }) => {
+                let ph = sc.px(44.0);
+                let pw = sc.px(150.0).min((w - 2 * pad - gap) / 2);
+                let y = h - pad - ph;
+                let x = w / 2 - pw - gap / 2;
+                sc.pill_button(Btn::Answer, rect(x, y, x + pw, y + ph), glyph::PHONE, "Answer", GREEN, self.st(Btn::Answer));
+                sc.pill_button(Btn::Ignore, rect(x + pw + gap, y, x + 2 * pw + gap, y + ph), glyph::HANG_UP, "Decline", RED, self.st(Btn::Ignore));
+            }
+            Some(CallState::InCall { mic_muted, push_to_talk, .. }) => {
+                let ph = sc.px(40.0);
+                let y = h - pad - ph;
+                let mut pills: Vec<(Btn, &str, &str, u32)> = vec![(Btn::MuteMic, if *mic_muted { glyph::MIC_OFF } else { glyph::MIC }, if *mic_muted { "Unmute" } else { "Mute" }, if *mic_muted { overlay::BLUE } else { BLACK })];
+                if *push_to_talk {
+                    pills.push((Btn::Talk, glyph::MIC, "Hold to talk", if self.st(Btn::Talk).on { GREEN } else { BLACK }));
+                }
+                pills.push((Btn::HangUp, glyph::HANG_UP, "Hang up", RED));
+                let meter_w = if w > sc.px(380.0) { sc.px(96.0) } else { 0 };
+                let n = pills.len() as i32;
+                let pw = sc.px(130.0).min((w - 2 * pad - meter_w - (n - 1) * gap) / n);
+                let total = n * pw + (n - 1) * gap;
+                let mut x = (w - total + meter_w) / 2;
+                if meter_w > 0 {
+                    // mic level
+                    let mx = x - meter_w;
+                    let lvl = if *mic_muted { 0.0 } else { self.mic_level.clamp(0.0, 1.0) };
+                    sc.text(rect(mx, y, mx + sc.px(22.0), y + ph), if *mic_muted { glyph::MIC_OFF } else { glyph::MIC }, Font::icon(15.0 * s), WHITE, 0.9, Align::Left, true);
+                    let bars = 7;
+                    let bw = sc.px(5.0);
+                    let lit = (lvl * bars as f32).ceil() as i32;
+                    for i in 0..bars {
+                        let bh = sc.px(6.0 + i as f32 * 2.5);
+                        let l = mx + sc.px(24.0) + i * (bw + sc.px(3.0));
+                        let bottom = y + ph / 2 + sc.px(9.0);
+                        sc.fill(rect(l, bottom - bh, l + bw, bottom), sc.px(2.0), if i < lit { overlay::GREEN_LIGHT } else { WHITE }, if i < lit { 1.0 } else { 0.25 });
+                    }
+                }
+                for (b, g, label, c) in pills {
+                    sc.pill_button(b, rect(x, y, x + pw, y + ph), g, label, c, self.st(b));
+                    x += pw + gap;
+                }
+            }
+            _ if controls => {
+                let keep_btn = if self.kind == Kind::Wall { Btn::OnTop } else { Btn::Pin };
+                let fs = if self.fullscreen.is_some() { glyph::BACK_TO_WINDOW } else { glyph::FULLSCREEN };
+                let pin_glyph = if keep_btn == Btn::Pin && pinned { glyph::PINNED } else { glyph::PIN };
+                let mut btns: Vec<(Btn, &str, u8)> = vec![
+                    (Btn::Snapshot, glyph::CAMERA, 4),
+                    (Btn::Mute, if self.muted { glyph::MUTE } else { glyph::VOLUME }, 5),
+                    (Btn::Hd, "HD", 3),
+                    (keep_btn, pin_glyph, 6),
+                    (Btn::FullScreen, fs, 2),
+                    (Btn::Open, glyph::GLOBE, 1),
+                ];
+                if self.surface.as_ref().map(|s| s.zoom.is_zoomed()).unwrap_or(false) {
+                    btns.insert(0, (Btn::ZoomReset, "1\u{00D7}", 7));
+                }
+                let status_min = sc.px(70.0);
+                let keep = fit_by_priority(&btns.iter().map(|b| (bs, b.2)).collect::<Vec<_>>(), gap, w - 2 * pad - status_min);
+                let n = keep.len() as i32;
+                let mut x = w - pad - n * bs - (n - 1).max(0) * gap;
+                let first_x = x;
+                for i in keep {
+                    let (b, g, _) = btns[i];
+                    let r = rect(x, by, x + bs, by + bs);
+                    if b == Btn::Hd || b == Btn::ZoomReset {
+                        sc.label_button(b, r, g, self.st(b));
+                    } else {
+                        sc.icon_button(b, r, g, self.st(b));
+                    }
+                    x += bs + gap;
+                }
+                // status on the left
+                let status = match &self.life {
+                    Some(l) => l.status_text(now),
+                    None if self.surface.as_ref().map(|s| s.playing).unwrap_or(false) => "Live".into(),
+                    None => String::new(),
+                };
+                if !status.is_empty() {
+                    let f = Font::text(13.0 * s, 600);
+                    let mut tx = pad + sc.px(4.0);
+                    if self.life.is_none() {
+                        let d = sc.px(8.0);
+                        sc.fill(rect(tx, by + bs / 2 - d / 2, tx + d, by + bs / 2 - d / 2 + d), d, overlay::RED, 1.0);
+                        tx += sc.px(14.0);
+                    }
+                    sc.text(rect(tx, by, first_x - gap, by + bs), &status, f, WHITE, 0.95, Align::Left, true);
+                }
             }
             _ => {}
         }
-        if self.hd {
-            chips.push(("HD".into(), color::BLUE_BG, color::BLUE_TEXT));
-        }
-        let ch = (20.0 * s) as i32;
-        for (label, bg, fg) in chips {
-            let tw = gdi::text_width(dc, f.chip, &label) + (16.0 * s) as i32;
-            if x + tw > first_btn_x - (4.0 * s) as i32 {
-                break;
-            }
-            let r = gdi::rect(x, cy - ch / 2, x + tw, cy + ch / 2);
-            gdi::round_rect(dc, r, ch, Some(bg), None);
-            gdi::text(dc, f.chip, &label, r, fg, gdi::CENTER);
-            x += tw + (6.0 * s) as i32;
-        }
 
-        // buttons
-        let pinned = self.life.as_ref().map(|l| l.pinned).unwrap_or(false);
-        for (btn, r) in &btns {
-            let hot = self.hot == Some(*btn);
-            let (label, icon, bg, fg): (&str, bool, Option<COLORREF>, COLORREF) = match btn {
-                Btn::Pin => (if pinned { glyph::PINNED } else { glyph::PIN }, true, if pinned { Some(color::BLUE_BG) } else { None }, if pinned { color::BLUE_TEXT } else { color::TEXT_DIM }),
-                Btn::Mute => (if self.muted { glyph::MUTE } else { glyph::VOLUME }, true, None, color::TEXT_DIM),
-                Btn::Hd => ("HD", false, if self.hd { Some(color::BLUE_BG) } else { None }, if self.hd { color::BLUE_TEXT } else { color::TEXT_DIM }),
-                Btn::Open => (glyph::OPEN, true, None, color::TEXT_DIM),
-                Btn::Close => (glyph::CLOSE, true, None, color::TEXT_DIM),
-                Btn::Answer => ("Answer", false, Some(color::GREEN_BTN), color::TEXT),
-                Btn::Ignore => ("Ignore", false, None, color::TEXT),
-                Btn::MuteMic => {
-                    let m = matches!(self.call, Some(CallState::InCall { mic_muted: true, .. }));
-                    (if m { "Unmute mic" } else { "Mute mic" }, false, if m { Some(color::BLUE_BG) } else { None }, color::TEXT)
-                }
-                Btn::Talk => {
-                    let t = matches!(self.call, Some(CallState::InCall { talking: true, .. }));
-                    ("Hold to talk", false, if t { Some(color::GREEN_BTN) } else { None }, color::TEXT)
-                }
-                Btn::HangUp => ("Hang up", false, Some(color::RED), color::TEXT),
-            };
-            let footer_btn = matches!(btn, Btn::Answer | Btn::Ignore | Btn::MuteMic | Btn::Talk | Btn::HangUp);
-            let radius = ((if footer_btn { 8.0 } else { 6.0 }) * s) as i32;
-            match bg {
-                Some(c) => gdi::round_rect(dc, *r, radius, Some(if hot { lighten(c) } else { c }), None),
-                None if footer_btn => gdi::round_rect(dc, *r, radius, if hot { Some(color::HOVER) } else { None }, Some((color::OUTLINE, (1.0 * s).max(1.0) as i32))),
-                None if hot => gdi::round_rect(dc, *r, radius, Some(color::HOVER), None),
-                None => {}
-            }
-            let font = if icon { f.icon } else if footer_btn { f.button } else { f.chip };
-            gdi::text(dc, font, label, *r, fg, gdi::CENTER);
-        }
-
-        // footer
-        let fh = self.footer_h(s);
-        if fh > 0 {
-            let top = h - b - fh;
-            gdi::line(dc, b, top, w - b, top, color::LINE, 1);
-            let pad = (14.0 * s) as i32;
-            match &self.call {
-                Some(CallState::InCall { mic_muted, .. }) => {
-                    let mid = top + fh / 2;
-                    let mx = b + pad;
-                    gdi::text(dc, f.icon, if *mic_muted { glyph::MIC_OFF } else { glyph::MIC }, gdi::rect(mx, top, mx + (18.0 * s) as i32, h - b), if *mic_muted { color::TEXT_FAINT } else { color::GREEN_CHIP_TEXT }, gdi::CENTER);
-                    // level bars
-                    let bars = 8;
-                    let bw = (5.0 * s) as i32;
-                    let lvl = if *mic_muted { 0.0 } else { self.mic_level.clamp(0.0, 1.0) };
-                    let lit = (lvl * bars as f32).ceil() as i32;
-                    let left = mx + (24.0 * s) as i32;
-                    for i in 0..bars {
-                        let bh = ((6 + i * 2) as f32 * s) as i32;
-                        let l = left + i * (bw + (3.0 * s) as i32);
-                        let r = gdi::rect(l, mid + (8.0 * s) as i32 - bh, l + bw, mid + (8.0 * s) as i32);
-                        if l + bw > btns.iter().filter(|(_, r)| r.top >= top).map(|(_, r)| r.left).min().unwrap_or(w) - 4 {
-                            break;
-                        }
-                        gdi::round_rect(dc, r, (2.0 * s) as i32, Some(if i < lit { color::GREEN } else { color::OUTLINE }), None);
-                    }
-                }
-                Some(CallState::Ringing { .. }) => {}
-                _ => {
-                    let (left_text, right_text, frac) = match &self.life {
-                        Some(l) => {
-                            let st = l.status_text(now);
-                            let hint = if l.pinned {
-                                "Stays open until you close it"
-                            } else if l.is_active() {
-                                "then linger"
-                            } else {
-                                "Hover pauses - Pin keeps it"
-                            };
-                            (st, hint.to_string(), if l.is_active() || l.pinned { None } else { Some(l.linger_fraction()) })
-                        }
-                        None => (String::new(), String::new(), None),
-                    };
-                    let mut tx = b + pad;
-                    let mid = top + fh / 2;
-                    match frac {
-                        Some(fr) => {
-                            let rr = (7.0 * s) as i32;
-                            gdi::ring(dc, tx + rr, mid, rr, fr, (2.5 * s).max(2.0) as i32, color::OUTLINE, color::AMBER);
-                            tx += 2 * rr + (8.0 * s) as i32;
-                        }
-                        None => {
-                            let active = self.life.as_ref().map(|l| l.is_active() && !l.pinned).unwrap_or(false);
-                            gdi::ellipse(dc, tx + (4.0 * s) as i32, mid, (4.0 * s) as i32, if active { color::RED_DOT } else { color::BLUE });
-                            tx += (14.0 * s) as i32;
-                        }
-                    }
-                    gdi::text(dc, f.text, &left_text, gdi::rect(tx, top, w / 2 + (40.0 * s) as i32, h - b), color::TEXT, gdi::LEFT_MID);
-                    gdi::text(dc, f.small, &right_text, gdi::rect(w / 2, top, w - b - pad, h - b), color::TEXT_FAINT, gdi::RIGHT_MID);
-                }
+        // alert countdown: a thin bar along the bottom edge
+        if let Some(l) = &self.life {
+            if !l.pinned && !l.is_active() && !call_active {
+                let f = l.linger_fraction().clamp(0.0, 1.0);
+                sc.fill(rect(0, h - sc.px(3.0), (w as f32 * f) as i32, h), 0, AMBER, 0.95);
             }
         }
-        // resize grip hint (bottom-right) for alerts and wall tiles
-        let _ = now;
-    }
+        if let Some(n) = self.surface.as_ref().and_then(|s| s.notice.clone()) {
+            sc.notice(&n);
+        }
+        match &self.toast {
+            Some((t, until)) if *until > now => {
+                let f = Font::text(13.5 * s, 600);
+                let tw = overlay::measure(t, f) + sc.px(28.0);
+                let th = sc.px(32.0);
+                let y = if controls { by - gap - th } else { h - pad - th };
+                sc.fill(rect(w / 2 - tw / 2, y, w / 2 + tw / 2, y + th), th, BLACK, 0.72);
+                sc.text(rect(w / 2 - tw / 2, y, w / 2 + tw / 2, y + th), t, f, WHITE, 1.0, Align::Center, false);
+            }
+            Some(_) => self.toast = None,
+            None => {}
+        }
 
-    pub fn invalidate(&self) {
-        if !self.hwnd.0.is_null() {
+        // window border colour (Windows 11) mirrors the state
+        let border = if self.fullscreen.is_some() {
+            BORDER_NONE
+        } else if self.flash_until > now {
+            ORANGE
+        } else if call_active {
+            GREEN
+        } else if pinned {
+            overlay::BLUE
+        } else if alerting {
+            AMBER
+        } else if self.life.is_some() {
+            0x8a6a2e
+        } else {
+            BORDER_DEFAULT
+        };
+        if border != self.border {
+            self.border = border;
+            let c: u32 = if border >= BORDER_NONE { border } else { overlay::colorref(border).0 };
             unsafe {
-                let _ = InvalidateRect(self.hwnd, None, false);
+                let _ = DwmSetWindowAttribute(self.hwnd, DWMWA_BORDER_COLOR, &c as *const _ as *const _, 4);
             }
         }
+        if let Some(surf) = &mut self.surface {
+            surf.show(&sc);
+        }
+        self.scene = Some(sc);
     }
 
     pub fn rect(&self) -> Rect {
@@ -442,167 +427,180 @@ impl View {
     }
 
     pub fn set_notice(&mut self, n: Option<String>) {
-        self.notice = n;
-        unsafe {
-            let _ = InvalidateRect(self.video, None, true);
+        if let Some(s) = &mut self.surface {
+            s.set_notice(n);
         }
+        self.render();
     }
 
-    /// Starts (or restarts) playback of `url`.
+    /// Starts (or restarts) playback of a stream spec.
     pub fn play(&mut self, url: &str) {
-        self.stream_url = Some(url.to_string());
-        self.retry_at = None;
-        if self.player.is_none() {
-            match Player::new(self.video.0 as isize, &crate::app::mpv::live_options(self.muted)) {
-                Ok(p) => {
-                    p.set_wakeup(wakeup, self.hwnd.0);
-                    self.player = Some(p);
-                }
-                Err(e) => {
-                    self.set_notice(Some(format!("Video unavailable: {e:#}")));
-                    return;
-                }
-            }
+        if let Some(s) = &mut self.surface {
+            s.play(url);
         }
-        if let Some(p) = &self.player {
-            crate::app::mpv::load_stream(p, url);
-            self.waiting_since = Some(mono_ms());
-        }
+        self.render();
     }
 
     pub fn set_muted(&mut self, m: bool) {
         self.muted = m;
-        if let Some(p) = &self.player {
-            p.set("mute", if m { "yes" } else { "no" });
+        if let Some(s) = &mut self.surface {
+            s.set_muted(m);
         }
-        self.invalidate();
+        self.render();
     }
 
-    /// Drains mpv events: shows errors, schedules reconnects.
-    fn mpv_events(&mut self) {
-        let mut events = vec![];
-        if let Some(p) = &self.player {
-            while let Some(e) = p.next_event() {
-                events.push(e);
-            }
-        }
-        for (id, extra) in events {
-            match id {
-                crate::app::mpv::EV_PLAYBACK_RESTART => {
-                    self.waiting_since = None;
-                    if self.notice.is_some() {
-                        self.set_notice(None);
-                    }
-                }
-                crate::app::mpv::EV_END_FILE => {
-                    if let Some((reason, err)) = extra {
-                        if reason == crate::app::mpv::END_REASON_ERROR || reason == crate::app::mpv::END_REASON_EOF {
-                            let why = if reason == crate::app::mpv::END_REASON_ERROR {
-                                self.player.as_ref().map(|p| p.error_text(err)).unwrap_or_default()
-                            } else {
-                                "stream ended".into()
-                            };
-                            log::info!("{}: video stopped ({why}), retrying", self.camera_name);
-                            self.set_notice(Some(format!("Video lost ({why}). Retrying...")));
-                            self.retry_at = Some(mono_ms() + 3000);
-                            self.waiting_since = None;
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
+    pub fn show_toast(&mut self, text: &str, ms: u64) {
+        self.toast = Some((text.to_string(), mono_ms() + ms));
+        self.render();
     }
 
-    /// Called by the app's tick: retry playback when due.
+    /// Called by the app's tick: retry playback when due, watchdog.
     pub fn tick_retry(&mut self, now: u64) {
-        if let (Some(at), Some(url)) = (self.retry_at, self.stream_url.clone()) {
-            if now >= at {
-                self.retry_at = None;
-                if let Some(p) = &self.player {
-                    crate::app::mpv::load_stream(p, &url);
-                    self.waiting_since = Some(now);
+        if let Some(s) = &mut self.surface {
+            s.tick(now);
+        }
+    }
+
+    pub fn set_on_top(&mut self, on: bool) {
+        self.on_top = on;
+        if self.fullscreen.is_none() {
+            unsafe {
+                let _ = SetWindowPos(self.hwnd, if on { HWND_TOPMOST } else { HWND_NOTOPMOST }, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+        self.render();
+    }
+
+    fn topmost(&self) -> bool {
+        self.kind != Kind::Wall || self.on_top
+    }
+
+    pub fn toggle_fullscreen(&mut self) {
+        unsafe {
+            match self.fullscreen.take() {
+                Some(r) => {
+                    let _ = SetWindowPos(self.hwnd, if self.topmost() { HWND_TOPMOST } else { HWND_NOTOPMOST }, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
+                    set_corners(self.hwnd, true);
+                }
+                None => {
+                    let mut r = RECT::default();
+                    let _ = GetWindowRect(self.hwnd, &mut r);
+                    self.fullscreen = Some(r);
+                    let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+                    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+                    let _ = GetMonitorInfoW(mon, &mut mi);
+                    let m = mi.rcMonitor;
+                    set_corners(self.hwnd, false);
+                    let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_NOACTIVATE);
                 }
             }
         }
-        if let (Some(since), Some(url)) = (self.waiting_since, self.stream_url.clone()) {
-            if now >= since + WATCHDOG_MS {
-                log::info!("{}: no picture after {} s, reloading", self.camera_name, WATCHDOG_MS / 1000);
-                self.set_notice(Some(NO_PICTURE.into()));
-                if let Some(p) = &self.player {
-                    crate::app::mpv::load_stream(p, &url);
-                }
-                self.waiting_since = Some(now);
+        layout(self);
+    }
+
+    fn zoom_center(&mut self, factor: f64) {
+        if let Some(s) = &mut self.surface {
+            let (x, y) = (s.w / 2, s.h / 2);
+            s.zoom_at(factor, x, y);
+        }
+        self.render();
+    }
+
+    /// Hover, auto-hide and hot-button tracking (runs on a fast timer).
+    fn hover_tick(&mut self) {
+        let now = mono_ms();
+        let mut pt = POINT::default();
+        let mut wr = RECT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut pt);
+            let _ = GetWindowRect(self.hwnd, &mut wr);
+        }
+        let inside = pt.x >= wr.left && pt.x < wr.right && pt.y >= wr.top && pt.y < wr.bottom && self.is_top_at(pt);
+        if inside {
+            self.last_inside = now;
+            if pt.x != self.last_cursor.x || pt.y != self.last_cursor.y {
+                self.last_move = now;
+                self.last_cursor = pt;
             }
+        }
+        let idle = now.saturating_sub(self.last_move) > IDLE_HIDE_MS;
+        let over_button = inside && self.hot.is_some();
+        let want = self.pressed.is_some() || self.drag.is_some() || (inside && (!idle || over_button)) || (!inside && now.saturating_sub(self.last_inside) < 400 && self.controls);
+        self.controls = want;
+        let hot = if inside {
+            let mut cp = pt;
+            unsafe {
+                let _ = ScreenToClient(self.hwnd, &mut cp);
+            }
+            self.scene.as_ref().and_then(|s| s.hit(cp.x, cp.y))
+        } else {
+            None
+        };
+        if self.pressed.is_none() {
+            self.hot = hot;
+        }
+        self.render();
+    }
+
+    /// True when this window is what the cursor is over (not covered by another window).
+    fn is_top_at(&self, pt: POINT) -> bool {
+        unsafe {
+            let w = WindowFromPoint(pt);
+            !w.0.is_null() && (w == self.hwnd || GetAncestor(w, GA_ROOT) == self.hwnd)
         }
     }
 }
 
-fn lighten(c: COLORREF) -> COLORREF {
-    let v = c.0;
-    let f = |x: u32| (x + (255 - x) / 6).min(255);
-    COLORREF(f(v & 0xff) | (f((v >> 8) & 0xff) << 8) | (f((v >> 16) & 0xff) << 16))
+fn frame(sc: &mut Scene, color: u32, t: i32, opacity: f32) {
+    let (w, h) = (sc.w, sc.h);
+    sc.fill(rect(0, 0, w, t), 0, color, opacity);
+    sc.fill(rect(0, h - t, w, h), 0, color, opacity);
+    sc.fill(rect(0, t, t, h - t), 0, color, opacity);
+    sc.fill(rect(w - t, t, w, h - t), 0, color, opacity);
 }
 
-unsafe extern "C" fn wakeup(data: *mut std::ffi::c_void) {
-    let _ = PostMessageW(HWND(data), WM_MPV, WPARAM(0), LPARAM(0));
+fn set_corners(hwnd: HWND, round: bool) {
+    let pref = if round { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
+    unsafe {
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &pref as *const _ as *const _, std::mem::size_of_val(&pref) as u32);
+    }
 }
 
-/// Creates the window (hidden) and its video child. Call `show` after positioning.
+/// Creates the window (hidden) with its video. Call `show` after positioning.
 pub fn create(view: View, r: Rect, topmost: bool, activate: bool) -> ViewRc {
     register();
+    let kind = view.kind;
+    let portrait = view.portrait;
+    let muted = view.muted;
+    let name = view.camera_name.clone();
     let rc = Rc::new(RefCell::new(view));
     unsafe {
         let hinst = GetModuleHandleW(None).unwrap();
         let cls = wide(CLASS);
-        let title = wide(&rc.borrow().camera_name);
-        let mut ex = WS_EX_TOOLWINDOW;
+        let title = wide(&name);
+        let mut ex = if kind == Kind::Wall { WS_EX_APPWINDOW } else { WS_EX_TOOLWINDOW };
         if topmost {
             ex |= WS_EX_TOPMOST;
         }
         if !activate {
             ex |= WS_EX_NOACTIVATE;
         }
+        let mut style = WS_POPUP | WS_CLIPCHILDREN;
+        if kind == Kind::Wall {
+            style |= WS_SYSMENU | WS_MINIMIZEBOX;
+        }
         let ptr = Rc::into_raw(rc.clone()) as *const std::ffi::c_void;
-        let hwnd = CreateWindowExW(
-            ex,
-            PCWSTR(cls.as_ptr()),
-            PCWSTR(title.as_ptr()),
-            WS_POPUP | WS_CLIPCHILDREN,
-            r.x,
-            r.y,
-            r.w,
-            r.h,
-            None,
-            None,
-            hinst,
-            Some(ptr),
-        )
-        .expect("create camera window");
-        let pref = DWMWCP_ROUND;
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &pref as *const _ as *const _, std::mem::size_of_val(&pref) as u32);
-        let vcls = wide(VIDEO_CLASS);
-        let video = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            PCWSTR(vcls.as_ptr()),
-            PCWSTR::null(),
-            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
-            0,
-            0,
-            10,
-            10,
-            hwnd,
-            None,
-            hinst,
-            Some(ptr),
-        )
-        .expect("create video window");
+        let hwnd = CreateWindowExW(ex, PCWSTR(cls.as_ptr()), PCWSTR(title.as_ptr()), style, r.x, r.y, r.w, r.h, None, None, hinst, Some(ptr)).expect("create camera window");
+        set_corners(hwnd, true);
+        let surface = Surface::new(hwnd, hwnd, 0, muted, &name, if portrait { 0.75 } else { 16.0 / 9.0 });
         {
             let mut v = rc.borrow_mut();
             v.hwnd = hwnd;
-            v.video = video;
+            v.on_top = topmost;
+            v.surface = Some(surface);
         }
-        layout(&rc.borrow());
+        layout(&mut rc.borrow_mut());
+        SetTimer(hwnd, TIMER_HOVER, 80, None);
     }
     rc
 }
@@ -610,7 +608,7 @@ pub fn create(view: View, r: Rect, topmost: bool, activate: bool) -> ViewRc {
 pub fn show(v: &View, activate: bool) {
     unsafe {
         let _ = ShowWindow(v.hwnd, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
-        if v.kind != Kind::Wall {
+        if v.topmost() {
             let _ = SetWindowPos(v.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
     }
@@ -619,21 +617,24 @@ pub fn show(v: &View, activate: bool) {
 pub fn destroy(rc: &ViewRc) {
     let hwnd = {
         let mut v = rc.borrow_mut();
-        v.player = None; // stops mpv before its window goes away
+        v.surface = None; // stops mpv before its window goes away
         v.hwnd
     };
     unsafe {
+        let _ = KillTimer(hwnd, TIMER_HOVER);
         let _ = DestroyWindow(hwnd);
     }
 }
 
-fn layout(v: &View) {
+fn layout(v: &mut View) {
     unsafe {
         let mut cr = RECT::default();
         let _ = GetClientRect(v.hwnd, &mut cr);
-        let r = v.video_rect(cr.right, cr.bottom);
-        let _ = SetWindowPos(v.video, None, r.left, r.top, (r.right - r.left).max(1), (r.bottom - r.top).max(1), SWP_NOZORDER | SWP_NOACTIVATE);
+        if let Some(s) = &mut v.surface {
+            s.layout(0, 0, cr.right, cr.bottom);
+        }
     }
+    v.render();
 }
 
 unsafe fn view_of(hwnd: HWND) -> Option<ViewRc> {
@@ -667,42 +668,44 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     let Ok(mut v) = rc.try_borrow_mut() else { return DefWindowProcW(hwnd, msg, wp, lp) };
     let id = v.id;
     match msg {
+        WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let dc = BeginPaint(hwnd, &mut ps);
-            let mut cr = RECT::default();
-            let _ = GetClientRect(hwnd, &mut cr);
-            let buf = gdi::Buffer::new(dc, cr.right, cr.bottom);
-            v.paint(buf.dc, cr.right, cr.bottom);
-            buf.blit(dc, cr.right, cr.bottom);
+            crate::app::gdi::fill(dc, ps.rcPaint, COLORREF(0));
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
-        WM_ERASEBKGND => LRESULT(1),
         WM_SIZE => {
-            layout(&v);
-            let _ = InvalidateRect(hwnd, None, false);
+            layout(&mut v);
             LRESULT(0)
         }
         WM_DPICHANGED => {
             let r = &*(lp.0 as *const RECT);
+            drop(v);
             let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
             LRESULT(0)
         }
+        WM_TIMER if wp.0 == TIMER_HOVER => {
+            v.hover_tick();
+            LRESULT(0)
+        }
         WM_NCHITTEST => {
+            if v.fullscreen.is_some() {
+                return LRESULT(HTCLIENT as isize);
+            }
             let (sx, sy) = lparam_xy(lp);
             let mut pt = POINT { x: sx, y: sy };
             let _ = ScreenToClient(hwnd, &mut pt);
             let mut cr = RECT::default();
             let _ = GetClientRect(hwnd, &mut cr);
-            let s = v.scale();
-            let grip = (7.0 * s) as i32;
+            let grip = (7.0 * v.scale()) as i32;
             let (x, y, w, h) = (pt.x, pt.y, cr.right, cr.bottom);
-            let l = x < grip;
-            let r = x >= w - grip;
-            let t = y < grip;
-            let b = y >= h - grip;
-            let hit = match (l, r, t, b) {
+            let on_button = v.scene.as_ref().and_then(|s| s.hit(x, y)).is_some();
+            if on_button {
+                return LRESULT(HTCLIENT as isize);
+            }
+            let hit = match (x < grip, x >= w - grip, y < grip, y >= h - grip) {
                 (true, _, true, _) => HTTOPLEFT,
                 (_, true, true, _) => HTTOPRIGHT,
                 (true, _, _, true) => HTBOTTOMLEFT,
@@ -711,61 +714,80 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 (_, true, ..) => HTRIGHT,
                 (_, _, true, _) => HTTOP,
                 (_, _, _, true) => HTBOTTOM,
-                _ => {
-                    if v.buttons(w, h).iter().any(|(_, r)| gdi::contains(r, x, y)) {
-                        HTCLIENT
-                    } else if y < v.border(s) + v.header_h(s) {
-                        HTCAPTION
-                    } else {
-                        HTCLIENT
-                    }
-                }
+                _ => HTCLIENT,
             };
             LRESULT(hit as isize)
         }
+        WM_SETCURSOR if (lp.0 & 0xffff) as u32 == HTCLIENT => {
+            let zoomed = v.surface.as_ref().map(|s| s.zoom.is_zoomed()).unwrap_or(false);
+            let cur = if zoomed && v.hot.is_none() { IDC_SIZEALL } else { IDC_ARROW };
+            SetCursor(LoadCursorW(None, cur).unwrap_or_default());
+            LRESULT(1)
+        }
         WM_MOUSEMOVE => {
             let (x, y) = lparam_xy(lp);
-            let mut cr = RECT::default();
-            let _ = GetClientRect(hwnd, &mut cr);
-            let hot = v.buttons(cr.right, cr.bottom).into_iter().find(|(_, r)| gdi::contains(r, x, y)).map(|(b, _)| b);
-            if hot != v.hot {
-                v.hot = hot;
-                let _ = InvalidateRect(hwnd, None, false);
+            v.last_move = mono_ms();
+            v.controls = true;
+            if let Some(mut d) = v.drag {
+                let mut sp = POINT { x, y };
+                let _ = ClientToScreen(hwnd, &mut sp);
+                let zoomed = v.surface.as_ref().map(|s| s.zoom.is_zoomed()).unwrap_or(false);
+                if zoomed {
+                    let (dx, dy) = (sp.x - d.last.x, sp.y - d.last.y);
+                    d.last = sp;
+                    d.panning = true;
+                    v.drag = Some(d);
+                    if let Some(s) = &mut v.surface {
+                        s.pan(dx, dy);
+                    }
+                    v.render();
+                } else if (sp.x - d.start.x).abs() > GetSystemMetrics(SM_CXDRAG) || (sp.y - d.start.y).abs() > GetSystemMetrics(SM_CYDRAG) {
+                    v.drag = None;
+                    drop(v);
+                    let _ = ReleaseCapture();
+                    // let Windows move the window (snapping and WM_EXITSIZEMOVE included)
+                    SendMessageW(hwnd, WM_SYSCOMMAND, WPARAM(0xF012), LPARAM(0));
+                }
+            } else {
+                let hot = v.scene.as_ref().and_then(|s| s.hit(x, y));
+                if hot != v.hot && v.pressed.is_none() {
+                    v.hot = hot;
+                    v.render();
+                }
             }
-            let mut tme = windows::Win32::UI::Input::KeyboardAndMouse::TRACKMOUSEEVENT {
-                cbSize: std::mem::size_of::<windows::Win32::UI::Input::KeyboardAndMouse::TRACKMOUSEEVENT>() as u32,
-                dwFlags: windows::Win32::UI::Input::KeyboardAndMouse::TME_LEAVE,
-                hwndTrack: hwnd,
-                dwHoverTime: 0,
-            };
-            let _ = windows::Win32::UI::Input::KeyboardAndMouse::TrackMouseEvent(&mut tme);
             LRESULT(0)
         }
-        0x02A3 /* WM_MOUSELEAVE */ => {
-            if v.hot.is_some() {
-                v.hot = None;
-                let _ = InvalidateRect(hwnd, None, false);
-            }
-            LRESULT(0)
-        }
-        WM_LBUTTONDOWN => {
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             let (x, y) = lparam_xy(lp);
-            let mut cr = RECT::default();
-            let _ = GetClientRect(hwnd, &mut cr);
-            v.pressed = v.buttons(cr.right, cr.bottom).into_iter().find(|(_, r)| gdi::contains(r, x, y)).map(|(b, _)| b);
-            if v.pressed == Some(Btn::Talk) {
-                push(Cmd::Talk { view: id, down: true });
+            let hit = v.scene.as_ref().and_then(|s| s.hit(x, y));
+            match hit {
+                Some(b) => {
+                    v.pressed = Some(b);
+                    if b == Btn::Talk {
+                        push(Cmd::Talk { view: id, down: true });
+                    }
+                    SetCapture(hwnd);
+                    v.render();
+                }
+                None if msg == WM_LBUTTONDBLCLK => {
+                    v.drag = None;
+                    push(Cmd::Button { view: id, btn: Btn::FullScreen });
+                }
+                None => {
+                    let mut sp = POINT { x, y };
+                    let _ = ClientToScreen(hwnd, &mut sp);
+                    v.drag = Some(Drag { start: sp, last: sp, panning: false });
+                    SetCapture(hwnd);
+                }
             }
-            SetCapture(hwnd);
             LRESULT(0)
         }
         WM_LBUTTONUP => {
             let _ = ReleaseCapture();
             let (x, y) = lparam_xy(lp);
-            let mut cr = RECT::default();
-            let _ = GetClientRect(hwnd, &mut cr);
-            let up = v.buttons(cr.right, cr.bottom).into_iter().find(|(_, r)| gdi::contains(r, x, y)).map(|(b, _)| b);
+            let up = v.scene.as_ref().and_then(|s| s.hit(x, y));
             let pressed = v.pressed.take();
+            v.drag = None;
             if pressed == Some(Btn::Talk) {
                 push(Cmd::Talk { view: id, down: false });
             } else if let (Some(p), Some(u)) = (pressed, up) {
@@ -773,11 +795,73 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     push(Cmd::Button { view: id, btn: u });
                 }
             }
+            v.render();
             LRESULT(0)
         }
-        WM_LBUTTONDBLCLK | WM_NCLBUTTONDBLCLK => {
-            push(Cmd::DoubleClick { view: id });
+        WM_CAPTURECHANGED => {
+            if v.pressed == Some(Btn::Talk) {
+                push(Cmd::Talk { view: id, down: false });
+            }
+            v.pressed = None;
+            v.drag = None;
             LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wp.0 >> 16) & 0xffff) as i16 as f64 / 120.0;
+            let (sx, sy) = lparam_xy(lp);
+            let mut pt = POINT { x: sx, y: sy };
+            let _ = ScreenToClient(hwnd, &mut pt);
+            if let Some(s) = &mut v.surface {
+                s.zoom_at(1.25f64.powf(delta), pt.x, pt.y);
+            }
+            v.controls = true;
+            v.last_move = mono_ms();
+            v.render();
+            LRESULT(0)
+        }
+        WM_CONTEXTMENU | WM_RBUTTONUP => {
+            push(Cmd::ViewMenu { view: id });
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+            match wp.0 as u32 {
+                0x1B => {
+                    if v.fullscreen.is_some() {
+                        v.toggle_fullscreen();
+                    } else if v.surface.as_ref().map(|s| s.zoom.is_zoomed()).unwrap_or(false) {
+                        if let Some(s) = &mut v.surface {
+                            s.reset_zoom();
+                        }
+                        v.render();
+                    }
+                }
+                0x7A | 0x46 | 0x0D => push(Cmd::Button { view: id, btn: Btn::FullScreen }), // F11, F, Enter
+                0x4D => push(Cmd::Button { view: id, btn: Btn::Mute }),                     // M
+                0x53 | 0x43 if !ctrl || wp.0 == 0x43 => push(Cmd::Button { view: id, btn: Btn::Snapshot }), // S, Ctrl+C
+                0x48 => push(Cmd::Button { view: id, btn: Btn::Hd }),                       // H
+                0x54 | 0x50 => push(Cmd::Button { view: id, btn: if v.kind == Kind::Wall { Btn::OnTop } else { Btn::Pin } }), // T, P
+                0x30 | 0x60 => {
+                    if let Some(s) = &mut v.surface {
+                        s.reset_zoom();
+                    }
+                    v.render();
+                }
+                0xBB | 0x6B => v.zoom_center(1.25),
+                0xBD | 0x6D => v.zoom_center(0.8),
+                0x57 if ctrl => push(Cmd::Button { view: id, btn: Btn::Close }), // Ctrl+W
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_SIZING => {
+            if let Some(edge) = Edge::from_wmsz(wp.0 as u32) {
+                let r = &mut *(lp.0 as *mut RECT);
+                let min_w = (200.0 * v.scale()) as i32;
+                let k = keep_aspect(edge, Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top), v.aspect(), min_w);
+                *r = RECT { left: k.x, top: k.y, right: k.right(), bottom: k.bottom() };
+            }
+            LRESULT(1)
         }
         WM_EXITSIZEMOVE => {
             push(Cmd::Moved { view: id });
@@ -794,16 +878,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 r.bottom = snapped.y + snapped.h;
                 return LRESULT(1);
             }
+            drop(v);
             DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_GETMINMAXINFO => {
             let mm = &mut *(lp.0 as *mut MINMAXINFO);
             let s = v.scale();
-            mm.ptMinTrackSize = POINT { x: (220.0 * s) as i32, y: (160.0 * s) as i32 };
+            mm.ptMinTrackSize = POINT { x: (200.0 * s) as i32, y: (112.0 * s) as i32 };
             LRESULT(0)
         }
         WM_MPV => {
-            v.mpv_events();
+            let changed = v.surface.as_mut().map(|s| s.on_mpv()).unwrap_or(false);
+            if changed {
+                v.render();
+            }
             LRESULT(0)
         }
         WM_MOUSEACTIVATE if v.kind != Kind::Wall => LRESULT(MA_NOACTIVATE as isize),
@@ -817,60 +905,3 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
     }
 }
-
-unsafe extern "system" fn video_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    match msg {
-        WM_NCCREATE => {
-            let cs = &*(lp.0 as *const CREATESTRUCTW);
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
-            DefWindowProcW(hwnd, msg, wp, lp)
-        }
-        WM_PAINT => {
-            let mut ps = PAINTSTRUCT::default();
-            let dc = BeginPaint(hwnd, &mut ps);
-            let mut cr = RECT::default();
-            let _ = GetClientRect(hwnd, &mut cr);
-            gdi::fill(dc, cr, COLORREF(0));
-            let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<View>;
-            if !p.is_null() {
-                if let Ok(v) = (*p).try_borrow() {
-                    if let Some(n) = &v.notice {
-                        let s = GetDpiForWindow(hwnd) as f32 / 96.0;
-                        let f = Fonts::new(s);
-                        let mut r = cr;
-                        r.left += (12.0 * s) as i32;
-                        r.right -= (12.0 * s) as i32;
-                        let mut w: Vec<u16> = n.encode_utf16().collect();
-                        let of = SelectObject(dc, f.text);
-                        SetBkMode(dc, TRANSPARENT);
-                        SetTextColor(dc, color::TEXT_DIM);
-                        let mut measure = r;
-                        DrawTextW(dc, &mut w, &mut measure, DT_CENTER | DT_WORDBREAK | DT_CALCRECT | DT_NOPREFIX);
-                        let th = measure.bottom - measure.top;
-                        r.top = (cr.bottom - th) / 2;
-                        r.bottom = r.top + th;
-                        DrawTextW(dc, &mut w, &mut r, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
-                        SelectObject(dc, of);
-                    }
-                }
-            }
-            let _ = EndPaint(hwnd, &ps);
-            LRESULT(0)
-        }
-        WM_LBUTTONDBLCLK => {
-            let parent = GetParent(hwnd).unwrap_or_default();
-            if let Some(rc) = view_of(parent) {
-                if let Ok(v) = rc.try_borrow() {
-                    push(Cmd::DoubleClick { view: v.id });
-                }
-            }
-            LRESULT(0)
-        }
-        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
-        _ => DefWindowProcW(hwnd, msg, wp, lp),
-    }
-}
-
-/// How long a stream may load before the watchdog says so and reloads it.
-pub const WATCHDOG_MS: u64 = 15_000;
-pub const NO_PICTURE: &str = "No picture after 15 s, retrying. Check that RTSP is on for this camera in Protect.";

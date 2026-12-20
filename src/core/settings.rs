@@ -51,7 +51,7 @@ impl Default for Popups {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WallWindow {
     pub camera: String,
@@ -60,6 +60,14 @@ pub struct WallWindow {
     pub w: i32,
     pub h: i32,
     pub hd: bool,
+    /// Stays above other windows.
+    pub on_top: bool,
+}
+
+impl Default for WallWindow {
+    fn default() -> Self {
+        WallWindow { camera: String::new(), x: 0, y: 0, w: 0, h: 0, hd: false, on_top: true }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -80,6 +88,8 @@ pub struct Wall {
     pub viewer_rect: (i32, i32, i32, i32),
     /// Camera order in the all-camera viewer; empty = Protect's order.
     pub viewer_order: Vec<String>,
+    /// The viewer stays above other windows.
+    pub viewer_on_top: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -263,7 +273,7 @@ mod tests {
     fn roundtrip() {
         let mut s = Settings::default();
         s.popups.sizes.insert("cam".into(), (500, 320));
-        s.wall.layouts.push(Layout { name: "Night".into(), windows: vec![WallWindow { camera: "cam".into(), x: 1, y: 2, w: 3, h: 4, hd: true }] });
+        s.wall.layouts.push(Layout { name: "Night".into(), windows: vec![WallWindow { camera: "cam".into(), x: 1, y: 2, w: 3, h: 4, hd: true, on_top: false }] });
         let back = Settings::from_json(&s.to_json()).unwrap();
         assert_eq!(back, s);
     }

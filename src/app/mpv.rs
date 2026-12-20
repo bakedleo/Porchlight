@@ -179,6 +179,18 @@ impl Player {
         }
     }
 
+    /// Runs a command and reports mpv's error, if any.
+    pub fn command_ok(&self, args: &[&str]) -> Result<()> {
+        let owned: Vec<CString> = args.iter().map(|a| cs(a)).collect();
+        let mut ptrs: Vec<*const c_char> = owned.iter().map(|c| c.as_ptr()).collect();
+        ptrs.push(std::ptr::null());
+        let r = unsafe { (self.api.command)(self.h, ptrs.as_ptr()) };
+        if r < 0 {
+            bail!("{}", self.err(r));
+        }
+        Ok(())
+    }
+
     pub fn load(&self, url: &str) {
         self.command(&["loadfile", url, "replace"]);
     }

@@ -11,7 +11,10 @@ use windows::Win32::Foundation::HWND;
 pub enum Cmd {
     Button { view: u64, btn: Btn },
     Talk { view: u64, down: bool },
-    DoubleClick { view: u64 },
+    /// Right-click on a camera window: its menu.
+    ViewMenu { view: u64 },
+    /// A snapshot decoded for the clipboard (DIB and PNG bytes).
+    Clipboard { dib: Vec<u8>, png: Vec<u8> },
     Moved { view: u64 },
     TrayMenu,
     TrayClick,

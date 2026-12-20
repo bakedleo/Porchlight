@@ -317,3 +317,46 @@ pub fn sync_installed_version() {
         let _ = RegCloseKey(key);
     }
 }
+
+/// Reads a string value under `root\path` (None if missing).
+pub fn reg_string(root: HKEY, path: &str, name: &str) -> Option<String> {
+    unsafe {
+        let mut key = HKEY::default();
+        RegOpenKeyExW(root, &HSTRING::from(path), 0, KEY_READ, &mut key).ok().ok()?;
+        let v = reg_read_string(key, name);
+        let _ = RegCloseKey(key);
+        v
+    }
+}
+
+/// Reads a DWORD value under `root\path` (None if missing).
+pub fn reg_dword(root: HKEY, path: &str, name: &str) -> Option<u32> {
+    unsafe {
+        let mut key = HKEY::default();
+        RegOpenKeyExW(root, &HSTRING::from(path), 0, KEY_READ, &mut key).ok().ok()?;
+        let mut v = 0u32;
+        let mut len = 4u32;
+        let r = RegQueryValueExW(key, &HSTRING::from(name), None, None, Some(&mut v as *mut u32 as *mut u8), Some(&mut len));
+        let _ = RegCloseKey(key);
+        r.ok().ok().map(|_| v)
+    }
+}
+
+/// The user's Pictures\Porchlight folder (created on demand).
+pub fn snapshots_dir() -> PathBuf {
+    let base = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let pics = known_pictures().unwrap_or_else(|| base.join("Pictures"));
+    let d = pics.join("Porchlight");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+fn known_pictures() -> Option<PathBuf> {
+    use windows::Win32::UI::Shell::{FOLDERID_Pictures, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    unsafe {
+        let p = SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None).ok()?;
+        let s = p.to_string().ok();
+        windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
+        s.map(PathBuf::from)
+    }
+}

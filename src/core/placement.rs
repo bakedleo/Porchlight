@@ -270,8 +270,15 @@ pub fn viewer_grid(area: Rect, landscape: usize, portrait: usize, gap: i32) -> (
     }
     if landscape > 0 {
         let w = area.w - if portrait > 0 { col_w + gap } else { 0 };
-        // 6 cameras -> 3 x 2, 4 -> 2 x 2, 9 -> 3 x 3
-        let cols = (landscape as f64).sqrt().ceil() as usize;
+        // the column count that shows the most picture (16:9 video letterboxed in each tile)
+        let shown = |cols: usize| -> i64 {
+            let rows = landscape.div_ceil(cols);
+            let tw = ((w - gap * (cols as i32 - 1)) / cols as i32).max(1) as f64;
+            let th = ((area.h - gap * (rows as i32 - 1)) / rows as i32).max(1) as f64;
+            let (vw, vh) = if tw / th > 16.0 / 9.0 { (th * 16.0 / 9.0, th) } else { (tw, tw * 9.0 / 16.0) };
+            (vw * vh) as i64 * landscape as i64
+        };
+        let cols = (1..=landscape).max_by_key(|&c| (shown(c), usize::MAX - c)).unwrap_or(1);
         let rows = landscape.div_ceil(cols);
         let tw = (w - gap * (cols as i32 - 1)) / cols as i32;
         let th = (area.h - gap * (rows as i32 - 1)) / rows as i32;
@@ -293,10 +300,13 @@ mod grid_tests {
         let (l, p) = viewer_grid(area, 6, 1, 4);
         assert_eq!(l.len(), 6);
         assert_eq!(p.len(), 1);
-        // 3 x 2 grid
-        assert_eq!(l[0].y, l[2].y);
-        assert!(l[3].y > l[0].y);
-        assert_ne!(l[2].x, l[0].x);
+        // 2 x 3 shows more of 16:9 pictures here than 3 x 2
+        assert_eq!(l[0].y, l[1].y);
+        assert!(l[2].y > l[0].y);
+        assert_eq!(l[2].x, l[0].x);
+        // a wide area with 6: 3 x 2
+        let (w, _) = viewer_grid(Rect::new(0, 0, 1920, 720), 6, 0, 0);
+        assert_eq!(w[0].y, w[2].y);
         let mut all = l.clone();
         all.extend(p.clone());
         for i in 0..all.len() {

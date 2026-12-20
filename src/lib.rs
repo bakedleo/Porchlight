@@ -11,6 +11,8 @@ pub mod core {
     pub mod rules;
     pub mod settings;
     pub mod update;
+    pub mod zoom;
+    pub mod layout;
 }
 
 pub use crate::core::*;
