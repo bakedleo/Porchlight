@@ -676,7 +676,9 @@ impl App {
         self.cam_views.insert(camera.to_string(), id);
         // the others may have moved (a closed window's gap not closed yet): settle them
         self.relayout_stack(true);
-        camview::show(&rc.borrow(), permanent);
+        // never activated: the tray panel stays open while cameras are opened from it, and the
+        // user keeps the keyboard; a click on the window activates it
+        camview::show(&rc.borrow(), false);
         self.request_stream(id, camera, quality);
         (id, rc)
     }
