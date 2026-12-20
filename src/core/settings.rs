@@ -83,7 +83,7 @@ impl Default for Doorbell {
             ring_sound: String::new(),
             ring_volume: 80,
             repeat_until_answered: true,
-            ring_timeout_s: 30,
+            ring_timeout_s: 10,
             mic_device: String::new(),
             speaker_device: String::new(),
             talk_mode: TalkMode::OpenMic,
@@ -188,7 +188,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            version: 1,
+            version: SETTINGS_VERSION,
             connection: Connection::default(),
             rules: default_rules(),
             windows: Windows::default(),
@@ -202,10 +202,22 @@ impl Default for Settings {
     }
 }
 
+/// Format of settings.json: 2 since 1.1.1 (ring time default 10 s).
+pub const SETTINGS_VERSION: u32 = 2;
+
 impl Settings {
     pub fn from_json(s: &str) -> anyhow::Result<Settings> {
         // groups of older versions (camera wall, all-camera viewer) are ignored, and dropped on save
-        Ok(serde_json::from_str(s)?)
+        let mut s: Settings = serde_json::from_str(s)?;
+        if s.version < 2 {
+            // 1.1.1: the ring time default went from 30 s to 10 s; a file still on the old
+            // default moves with it, any other choice stays
+            if s.doorbell.ring_timeout_s == 30 {
+                s.doorbell.ring_timeout_s = 10;
+            }
+        }
+        s.version = SETTINGS_VERSION;
+        Ok(s)
     }
 
     pub fn to_json(&self) -> String {
@@ -244,7 +256,7 @@ mod tests {
         assert_eq!(s.rules.len(), 2);
         assert_eq!(s.windows.default_width, 480);
         assert_eq!(s.windows.corner, Corner::BottomRight);
-        assert_eq!(s.doorbell.ring_timeout_s, 30);
+        assert_eq!(s.doorbell.ring_timeout_s, 10);
         assert_eq!(s.hotkeys.dismiss, "Ctrl+Alt+D");
     }
 
@@ -261,6 +273,19 @@ mod tests {
         let imported = other.import_json(&out).unwrap();
         assert_eq!(imported.connection.addresses, vec!["192.168.1.1".to_string()]);
         assert_eq!(imported.connection.api_key_enc, "LOCAL");
+    }
+
+    #[test]
+    fn ring_time_old_default_moves_to_10_once() {
+        let old = Settings::from_json(r#"{"version":1,"doorbell":{"ringTimeoutS":30}}"#).unwrap();
+        assert_eq!(old.doorbell.ring_timeout_s, 10);
+        assert_eq!(old.version, SETTINGS_VERSION);
+        let chosen = Settings::from_json(r#"{"version":1,"doorbell":{"ringTimeoutS":45}}"#).unwrap();
+        assert_eq!(chosen.doorbell.ring_timeout_s, 45);
+        // after the move, 30 is a choice of the user's and stays
+        let mut s = Settings::default();
+        s.doorbell.ring_timeout_s = 30;
+        assert_eq!(Settings::from_json(&s.to_json()).unwrap().doorbell.ring_timeout_s, 30);
     }
 
     #[test]

@@ -222,7 +222,7 @@ export component SettingsWindow inherits Window {
     in-out property <string> ring-sound;
     in-out property <int> ring-volume: 80;
     in-out property <bool> ring-repeat: true;
-    in-out property <int> ring-timeout: 30;
+    in-out property <int> ring-timeout: 10;
     in property <[string]> mic-devices;
     in-out property <int> mic-index;
     in property <[string]> speaker-devices;
@@ -677,10 +677,10 @@ export component SettingsWindow inherits Window {
                     SettingCard {
                         icon: "\u{E767}";
                         title: "Ring volume";
-                        control-width: 260px;
+                        control-width: 260px; fill: true;
                         HorizontalLayout {
                             spacing: 10px;
-                            Slider { horizontal-stretch: 1; minimum: 0; maximum: 100; value: root.ring-volume; changed(v) => { root.ring-volume = v; } }
+                            Slider { horizontal-stretch: 1; min-width: 100px; minimum: 0; maximum: 100; value: root.ring-volume; changed(v) => { root.ring-volume = v; } }
                             Text { text: root.ring-volume; width: 32px; color: Look.text; vertical-alignment: center; horizontal-alignment: right; }
                         }
                     }

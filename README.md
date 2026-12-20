@@ -70,7 +70,8 @@ It follows the Windows 11 look and your light or dark theme, and talks only to y
   - Answer turns on the doorbell's sound and opens your microphone (two-way talk) with echo
     cancellation.
   - You can choose an open mic or push-to-talk, and mute the mic or hang up at any time.
-  - An unanswered ring is logged as missed.
+  - A ring keeps ringing for 10 seconds by default (*Ring for* in *Doorbell and audio*);
+    an unanswered ring is logged as missed.
 - **Alert history**: the last 200 alerts with a picture, grouped by day, filtered by camera
   or kind. Click one to watch that camera live.
 - **Hotkeys** you can change (Ctrl+Alt+D close alert windows, Ctrl+Alt+S snooze, Ctrl+Alt+A
