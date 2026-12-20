@@ -59,6 +59,7 @@ pub enum Snooze {
 pub struct Ring {
     pub view: u64,
     pub camera: String,
+    #[allow(dead_code)]
     pub sound: Option<Sound>,
     pub until: u64,
 }
@@ -69,6 +70,8 @@ pub struct UpdateState {
     pub available: Option<String>,
     pub ready: Option<(String, String)>,
     pub install_when_ready: bool,
+    /// Release notes of the available version (markdown, shown as plain text).
+    pub notes: String,
     pub next_check: u64,
     pub checking: bool,
 }
@@ -1397,14 +1400,6 @@ impl App {
                     ViewerCmd::Zoom(i, f, x, y) => v.zoom(i, f, x, y),
                     ViewerCmd::Pan(i, dx, dy) => v.pan(i, dx, dy),
                     ViewerCmd::Hover => v.hover_tick(),
-                    ViewerCmd::FullScreen => v.toggle_fullscreen(),
-                    ViewerCmd::Escape => {
-                        if v.fullscreen.is_some() {
-                            v.toggle_fullscreen();
-                        } else if v.enlarged.is_some() {
-                            v.enlarge(None);
-                        }
-                    }
                     ViewerCmd::Relayout => v.layout(),
                     ViewerCmd::Mpv(i) => v.mpv_events(i),
                     _ => {}
@@ -1938,14 +1933,16 @@ impl App {
                 self.update.status = format!("Up to date (checked {}).", chrono::Local::now().format("%H:%M"));
                 self.update.available = None;
             }
-            UpdateMsg::Available { version, .. } => {
+            UpdateMsg::Available { version, notes } => {
                 self.update.status = format!("Porchlight {version} is available.");
+                self.update.notes = notes;
                 if self.update.available.as_deref() != Some(&version) {
-                    tray::notify("Porchlight update", &format!("Version {version} is available. Right-click the tray icon > Update now."));
+                    tray::notify("Porchlight update", &format!("Version {version} is available. Open Settings > Updates, or right-click the tray icon > Update now."));
                 }
                 self.update.available = Some(version);
             }
             UpdateMsg::Ready { version, notes } => {
+                self.update.notes = notes.clone();
                 self.update.status = format!("Porchlight {version} is downloaded and verified.");
                 self.update.available = Some(version.clone());
                 self.update.ready = Some((version, notes));

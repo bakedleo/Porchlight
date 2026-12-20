@@ -56,7 +56,6 @@ pub mod glyph {
     pub const HISTORY: &str = "\u{E81C}";
     pub const QUIET: &str = "\u{E708}";
     pub const CHECK: &str = "\u{E73E}";
-    pub const CHEVRON_DOWN: &str = "\u{E70D}";
     pub const CLOSE_ALL: &str = "\u{E894}";
 }
 
@@ -74,6 +73,7 @@ pub const ORANGE: u32 = 0xf97316;
 pub enum Align {
     Left,
     Center,
+    #[allow(dead_code)]
     Right,
 }
 

@@ -63,6 +63,7 @@ impl G {
         }
     }
 
+    #[allow(dead_code)]
     pub fn round_outline(&self, x: i32, y: i32, w: i32, h: i32, r: f32, color: u32, width: f32) {
         unsafe {
             let p = Self::path(x as f32 + width / 2.0, y as f32 + width / 2.0, w as f32 - width, h as f32 - width, r);

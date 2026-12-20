@@ -544,10 +544,7 @@ impl View {
 
     /// True when this window is what the cursor is over (not covered by another window).
     fn is_top_at(&self, pt: POINT) -> bool {
-        unsafe {
-            let _ = GA_ROOT;
-            crate::app::sys::is_top_window_at(self.hwnd, pt)
-        }
+        crate::app::sys::is_top_window_at(self.hwnd, pt)
     }
 }
 

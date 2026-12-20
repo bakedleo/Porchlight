@@ -251,6 +251,7 @@ export component SettingsWindow inherits Window {
     in-out property <int> update-mode;
     in-out property <int> update-channel;
     in property <string> update-status;
+    in property <string> update-notes;
     in property <bool> update-ready;
     callback save-updates();
     callback check-updates();
@@ -846,6 +847,14 @@ export component SettingsWindow inherits Window {
                                     Button { text: "Check now"; clicked => { root.check-updates(); } }
                                 }
                             }
+                        }
+                    }
+                    if root.update-notes != "": Card {
+                        VerticalLayout {
+                            padding: 18px;
+                            spacing: 8px;
+                            Text { text: "What's new"; color: Look.text; font-weight: 600; }
+                            Text { text: root.update-notes; color: Look.text-dim; wrap: word-wrap; }
                         }
                     }
                     Rectangle { height: 6px; }

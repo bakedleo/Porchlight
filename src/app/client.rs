@@ -11,7 +11,7 @@ use porchlight::core::settings::AuthMode;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
@@ -545,20 +545,3 @@ async fn follow_events(
     }
 }
 
-/// Sends UDP datagrams (talkback RTP). Returns a sender; drop it to stop.
-pub fn udp_sender(rt: &tokio::runtime::Runtime, target: String) -> mpsc::UnboundedSender<Vec<u8>> {
-    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
-    rt.spawn(async move {
-        let sock = match tokio::net::UdpSocket::bind("0.0.0.0:0").await {
-            Ok(s) => s,
-            Err(e) => return log::warn!("talkback socket: {e}"),
-        };
-        if let Err(e) = sock.connect(&target).await {
-            return log::warn!("talkback connect {target}: {e}");
-        }
-        while let Some(p) = rx.recv().await {
-            let _ = sock.send(&p).await;
-        }
-    });
-    tx
-}

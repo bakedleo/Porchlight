@@ -340,6 +340,12 @@ impl App {
         }
         w.set_update_status(s(&st));
         w.set_update_ready(self.update.ready.is_some() || self.update.available.is_some());
+        let notes: String = if self.update.available.is_some() {
+            self.update.notes.lines().map(|l| l.trim_start_matches('#').trim_start()).collect::<Vec<_>>().join("\n").trim().chars().take(2500).collect()
+        } else {
+            String::new()
+        };
+        w.set_update_notes(s(&notes));
     }
 
     pub fn open_history(&mut self) {

@@ -21,11 +21,7 @@ pub struct MpvEndFile {
 }
 
 pub const EV_NONE: c_int = 0;
-pub const EV_SHUTDOWN: c_int = 1;
-pub const EV_START_FILE: c_int = 6;
 pub const EV_END_FILE: c_int = 7;
-pub const EV_FILE_LOADED: c_int = 8;
-pub const EV_VIDEO_RECONFIG: c_int = 17;
 pub const EV_PLAYBACK_RESTART: c_int = 21;
 pub const END_REASON_EOF: c_int = 0;
 pub const END_REASON_ERROR: c_int = 4;
@@ -272,6 +268,7 @@ pub fn live_options(muted: bool) -> Vec<(&'static str, &'static str)> {
 pub struct OpusEncoder {
     enc: *mut c_void,
     api: &'static Api,
+    #[allow(dead_code)]
     pub rate: i32,
 }
 

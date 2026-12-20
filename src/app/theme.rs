@@ -10,6 +10,7 @@ use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 pub struct Palette {
     pub dark: bool,
     pub bg: u32,
+    #[allow(dead_code)]
     pub card: u32,
     pub hover: u32,
     pub pressed: u32,

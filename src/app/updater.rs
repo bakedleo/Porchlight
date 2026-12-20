@@ -245,12 +245,3 @@ pub fn signal_started(old_pid: u32) {
     }
 }
 
-/// In the new process: wait (briefly) until the old one has exited.
-pub fn wait_for_exit(pid: u32) {
-    unsafe {
-        if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
-            let _ = WaitForSingleObject(h, 15_000);
-            let _ = CloseHandle(h);
-        }
-    }
-}

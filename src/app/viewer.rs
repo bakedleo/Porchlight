@@ -33,8 +33,6 @@ pub enum ViewerCmd {
     Menu(usize),
     Key(u32),
     Hover,
-    FullScreen,
-    Escape,
     Closed,
     Mpv(usize),
     Relayout,
