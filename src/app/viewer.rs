@@ -563,10 +563,7 @@ impl Viewer {
             let _ = GetCursorPos(&mut pt);
             let _ = GetWindowRect(self.hwnd, &mut wr);
         }
-        let over = unsafe {
-            let w = WindowFromPoint(pt);
-            !w.0.is_null() && (w == self.hwnd || GetAncestor(w, GA_ROOT) == self.hwnd)
-        };
+        let over = crate::app::sys::is_top_window_at(self.hwnd, pt);
         let inside = over && pt.x >= wr.left && pt.x < wr.right && pt.y >= wr.top && pt.y < wr.bottom;
         if inside {
             self.last_inside = now;
@@ -597,6 +594,9 @@ impl Viewer {
         }
         let idle = now.saturating_sub(self.last_move) > 2600;
         self.controls = pressing || (inside && (!idle || hot.is_some())) || (!inside && now.saturating_sub(self.last_inside) < 400 && self.controls);
+        if std::env::var("PORCHLIGHT_HOVERLOG").is_ok() {
+            log::info!("viewer hover over={over} inside={inside} idle={idle} hot={:?} controls={} pt={},{}", hot, self.controls, pt.x, pt.y);
+        }
         self.hovered = hovered;
         self.hot = hot;
         self.render();

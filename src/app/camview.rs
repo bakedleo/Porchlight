@@ -545,8 +545,8 @@ impl View {
     /// True when this window is what the cursor is over (not covered by another window).
     fn is_top_at(&self, pt: POINT) -> bool {
         unsafe {
-            let w = WindowFromPoint(pt);
-            !w.0.is_null() && (w == self.hwnd || GetAncestor(w, GA_ROOT) == self.hwnd)
+            let _ = GA_ROOT;
+            crate::app::sys::is_top_window_at(self.hwnd, pt)
         }
     }
 }
@@ -568,6 +568,7 @@ fn set_corners(hwnd: HWND, round: bool) {
 
 /// Creates the window (hidden) with its video. Call `show` after positioning.
 pub fn create(view: View, r: Rect, topmost: bool, activate: bool) -> ViewRc {
+    // `activate`: show it focused (wall windows the user opened); alerts appear without focus
     register();
     let kind = view.kind;
     let portrait = view.portrait;
@@ -581,9 +582,6 @@ pub fn create(view: View, r: Rect, topmost: bool, activate: bool) -> ViewRc {
         let mut ex = if kind == Kind::Wall { WS_EX_APPWINDOW } else { WS_EX_TOOLWINDOW };
         if topmost {
             ex |= WS_EX_TOPMOST;
-        }
-        if !activate {
-            ex |= WS_EX_NOACTIVATE;
         }
         let mut style = WS_POPUP | WS_CLIPCHILDREN;
         if kind == Kind::Wall {
@@ -894,7 +892,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             LRESULT(0)
         }
-        WM_MOUSEACTIVATE if v.kind != Kind::Wall => LRESULT(MA_NOACTIVATE as isize),
         WM_CLOSE => {
             push(Cmd::Button { view: id, btn: Btn::Close });
             LRESULT(0)

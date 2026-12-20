@@ -380,3 +380,40 @@ fn known_pictures() -> Option<PathBuf> {
         s.map(PathBuf::from)
     }
 }
+
+/// True when `root` is the top-level window the user sees at screen point `pt`. Unlike
+/// WindowFromPoint, this skips cloaked windows (on another virtual desktop, or hidden by
+/// the shell) that would otherwise count as covering ours.
+pub fn is_top_window_at(root: windows::Win32::Foundation::HWND, pt: windows::Win32::Foundation::POINT) -> bool {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    unsafe {
+        let w = WindowFromPoint(pt);
+        if !w.0.is_null() && (w == root || GetAncestor(w, GA_ROOT) == root) {
+            return true;
+        }
+        // walk the top-level windows from the top of the z-order
+        let mut h = GetTopWindow(None).unwrap_or(HWND::default());
+        let mut guard = 0;
+        while !h.0.is_null() && guard < 2000 {
+            guard += 1;
+            if h == root {
+                return true;
+            }
+            if IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() {
+                let mut cloaked: u32 = 0;
+                let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, 4);
+                let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+                let transparent = ex & WS_EX_TRANSPARENT.0 != 0 && ex & WS_EX_LAYERED.0 != 0;
+                let mut r = RECT::default();
+                let _ = GetWindowRect(h, &mut r);
+                if cloaked == 0 && !transparent && pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom {
+                    return false;
+                }
+            }
+            h = GetWindow(h, GW_HWNDNEXT).unwrap_or(HWND::default());
+        }
+        false
+    }
+}
