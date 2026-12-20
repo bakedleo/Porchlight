@@ -278,6 +278,15 @@ impl App {
             }
             Cmd::ViewMenu { view } => self.show_view_menu(view),
             Cmd::Volume { view, up } => self.change_volume(view, up),
+            Cmd::OpenLive(c) => self.open_live(&c),
+            Cmd::ToastReady { camera, title, body, path } => {
+                let r = crate::app::toast::show(&title, &body, path.as_deref().map(std::path::Path::new), &camera);
+                log::debug!("toast for {camera}: picture={} result={:?}", path.is_some(), r.as_ref().map(|_| ()));
+                if let Err(e) = r {
+                    log::info!("toast unavailable ({e}); using the tray balloon");
+                    tray::notify(&title, &body);
+                }
+            }
             Cmd::Clipboard { dib, png } => {
                 if let Err(e) = crate::app::surface::set_clipboard_picture(tray::hwnd(), &dib, &png) {
                     log::warn!("clipboard: {e:#}");
@@ -432,6 +441,37 @@ impl App {
     }
 
     /// Up/Down in a camera window: 10% steps, remembered per camera. Turning it up unmutes.
+    /// A Windows notification for a camera, with a fresh picture when one can be had.
+    fn notify_camera(&mut self, camera: &str, title: &str, body: &str) {
+        self.last_toast_camera = Some(camera.to_string());
+        let (cam, title, body) = (camera.to_string(), title.to_string(), body.to_string());
+        let dir = sys::data_dir().join("thumbs");
+        let _ = std::fs::create_dir_all(&dir);
+        if self.demo.is_some() {
+            let i = self.sorted_cameras().iter().position(|c| c.id == cam).unwrap_or(0);
+            let t = demo_thumb(i);
+            let mut rgba = t.bgra.clone();
+            for p in rgba.chunks_exact_mut(4) {
+                p.swap(0, 2);
+            }
+            let path = dir.join(format!("toast-demo-{i}.png"));
+            let ok = image::RgbaImage::from_raw(t.w as u32, t.h as u32, rgba).map(|img| img.save(&path).is_ok()).unwrap_or(false);
+            post(Cmd::ToastReady { camera: cam, title, body, path: ok.then(|| path.display().to_string()) });
+            return;
+        }
+        let cam2 = cam.clone();
+        self.client.with_session(
+            move |s| async move { s.snapshot(&cam2).await },
+            move |r| {
+                let path = r.ok().and_then(|bytes| {
+                    let p = dir.join(format!("toast-{}.jpg", &cam[..cam.len().min(12)]));
+                    std::fs::write(&p, bytes).ok().map(|_| p.display().to_string())
+                });
+                post(Cmd::ToastReady { camera: cam, title, body, path });
+            },
+        );
+    }
+
     fn change_tile_volume(&mut self, i: usize, up: bool) {
         let Some(cam) = self.viewer.as_ref().and_then(|v| v.tiles.get(i)).map(|t| t.camera_id.clone()) else { return };
         let cur = self.settings.volumes.get(&cam).copied().unwrap_or(100);
@@ -559,8 +599,7 @@ impl App {
         match rule.action {
             Action::Toast => {
                 let what = shown.iter().map(|t| t.label()).collect::<Vec<_>>().join(", ");
-                tray::notify(&name, &what);
-                self.last_toast_camera = Some(camera.to_string());
+                self.notify_camera(camera, &name, &what);
                 if started {
                     self.add_history(camera, &shown, "Notification");
                 }

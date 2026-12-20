@@ -57,7 +57,7 @@ Source: "{#SrcDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SrcDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{userprograms}\Porchlight"; Filename: "{app}\porchlight.exe"; Comment: "UniFi Protect alerts"
+Name: "{userprograms}\Porchlight"; Filename: "{app}\porchlight.exe"; Comment: "UniFi Protect alerts"; AppUserModelID: "Szehner.Porchlight"
 Name: "{userdesktop}\Porchlight"; Filename: "{app}\porchlight.exe"; Tasks: desktopicon
 
 [Registry]

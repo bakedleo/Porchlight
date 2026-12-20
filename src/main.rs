@@ -21,6 +21,7 @@ mod app {
     pub mod overlay;
     pub mod paint;
     pub mod theme;
+    pub mod toast;
     pub mod state;
     pub mod surface;
     pub mod sys;
@@ -114,6 +115,7 @@ fn main() {
 
 
     app::theme::allow_dark_menus();
+    app::toast::register();
     app::tray::create();
     let first_run = !app::sys::config_dir().join("settings.json").exists();
     let demo = args.demo;
