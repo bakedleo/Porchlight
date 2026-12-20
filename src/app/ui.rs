@@ -6,11 +6,11 @@ use crate::app::client::ConnStatus;
 use crate::app::state::{conn_config, App};
 use crate::app::sys;
 use crate::app::ui_queue::{push, Cmd};
-use crate::{Check, HistoryRow, HistoryWindow, LayoutRow, RuleRow, SettingsWindow};
+use crate::{Check, HistoryRow, HistoryWindow, LayoutRow, Look, RuleRow, SettingsWindow};
 use porchlight::core::model::AlertType;
 use porchlight::core::rules::{format_schedule, parse_schedule, Action, Rule, StreamQuality};
 use porchlight::core::settings::{AuthMode, Layout, TalkMode, UpdateChannel, UpdateMode};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 #[derive(Debug, Clone)]
 pub enum UiAct {
@@ -43,8 +43,12 @@ pub enum UiAct {
     Import,
     OpenLogFolder,
     SettingsClosed,
-    HistoryOpen(i32),
+    HistoryOpen(String),
     HistoryClear,
+    HistoryFilter,
+    BrowseSnapshots,
+    OpenSnapshots,
+    SaveGeneral,
 }
 
 fn q(a: UiAct) {
@@ -107,7 +111,11 @@ impl App {
                     return;
                 }
             };
+            w.global::<Look>().set_icon_font(s(crate::app::overlay::icon_face()));
             wire_settings(&w);
+            if let Ok(t) = std::env::var("PORCHLIGHT_THEME") {
+                w.invoke_set_scheme(t == "dark");
+            }
             self.settings_win = Some(w);
             self.fill_settings();
         } else {
@@ -175,6 +183,13 @@ impl App {
         w.set_update_channel(if st.updates.channel == UpdateChannel::PreRelease { 1 } else { 0 });
         w.set_version(s(porchlight::VERSION));
         w.set_autostart(sys::autostart_enabled());
+        w.set_snapshot_dir(s(&st.snapshot_dir));
+        w.set_snapshot_default(s(&sys::snapshots_dir().display().to_string()));
+        w.set_quiet_on(st.quiet.enabled);
+        w.set_quiet_schedule(s(&st.quiet.schedule));
+        w.set_quiet_doorbell(st.quiet.doorbell_rings);
+        w.set_general_status(s(""));
+        w.set_wall_count(self.wall_views.len() as i32);
         self.fill_devices();
         self.fill_rules(-1);
         self.fill_layouts();
@@ -302,6 +317,12 @@ impl App {
             ConnStatus::Error(e) => format!("Not connected: {e}"),
         };
         w.set_conn_status(s(&text));
+        w.set_conn_state(match &self.status {
+            ConnStatus::Connected { .. } => 0,
+            ConnStatus::Connecting { .. } => 1,
+            _ => 2,
+        });
+        w.set_wall_count(self.wall_views.len() as i32);
         let fps: Vec<String> = self.settings.connection.pinned.iter().map(|(h, f)| format!("{h}: {}", crate::app::tls::pretty_fp(f))).collect();
         w.set_fingerprints(s(&if fps.is_empty() { "No certificate pinned yet. The first one seen is trusted and remembered.".to_string() } else { fps.join("\n") }));
         w.set_hk_status(s(&self.hotkey_status));
@@ -324,7 +345,12 @@ impl App {
         if self.history_win.is_none() {
             match HistoryWindow::new() {
                 Ok(w) => {
-                    w.on_open_camera(|i| q(UiAct::HistoryOpen(i)));
+                    w.global::<Look>().set_icon_font(s(crate::app::overlay::icon_face()));
+                    if let Ok(t) = std::env::var("PORCHLIGHT_THEME") {
+                        w.invoke_set_scheme(t == "dark");
+                    }
+                    w.on_open_camera(|id| q(UiAct::HistoryOpen(id.to_string())));
+                    w.on_filter_changed(|| q(UiAct::HistoryFilter));
                     w.on_clear(|| q(UiAct::HistoryClear));
                     self.history_win = Some(w);
                 }
@@ -343,22 +369,76 @@ impl App {
     }
 
     pub fn refresh_history(&self) {
+        use chrono::TimeZone;
         let Some(w) = &self.history_win else { return };
-        let rows: Vec<HistoryRow> = self
-            .history
-            .iter()
-            .map(|e| {
-                let img = e.thumbnail.as_ref().and_then(|p| slint::Image::load_from_path(std::path::Path::new(p)).ok());
-                HistoryRow {
-                    time: s(&e.when),
-                    camera: s(&e.camera_name),
-                    types: s(&e.types.iter().map(|t| t.label()).collect::<Vec<_>>().join(", ")),
-                    outcome: s(&e.outcome),
-                    has_thumb: img.is_some(),
-                    thumb: img.unwrap_or_default(),
+        // camera filter: "All cameras" + every camera seen in the history or connected now
+        let mut cams: Vec<(String, String)> = self.cameras.iter().map(|c| (c.id.clone(), c.name.clone())).collect();
+        for e in self.history.iter() {
+            if !cams.iter().any(|c| c.0 == e.camera_id) {
+                cams.push((e.camera_id.clone(), e.camera_name.clone()));
+            }
+        }
+        cams.sort_by_key(|c| c.1.to_lowercase());
+        let mut names = vec!["All cameras".to_string()];
+        names.extend(cams.iter().map(|c| c.1.clone()));
+        let ci = (w.get_camera_filter().max(0) as usize).min(cams.len());
+        if w.get_camera_filters().row_count() != names.len() {
+            w.set_camera_filters(strings(names));
+        }
+        let cam_id = if ci == 0 { None } else { cams.get(ci - 1).map(|c| c.0.clone()) };
+        let kind = w.get_kind_filter();
+        let kind_ok = |types: &[AlertType]| -> bool {
+            use AlertType::*;
+            let any = |set: &[AlertType]| types.iter().any(|t| set.contains(t));
+            match kind {
+                1 => any(&[Person, Face]),
+                2 => any(&[Vehicle, LicensePlate]),
+                3 => any(&[Animal]),
+                4 => any(&[Package]),
+                5 => any(&[DoorbellRing]),
+                6 => types.is_empty() || any(&[Motion, LineCrossing]),
+                7 => any(&[Smoke, CoAlarm, Siren, BabyCry, Speech, Bark, CarHorn, GlassBreak]),
+                _ => true,
+            }
+        };
+        let today = chrono::Local::now().date_naive();
+        let mut last_day = None;
+        let mut rows: Vec<HistoryRow> = vec![];
+        for e in self.history.iter() {
+            if cam_id.as_ref().map(|c| c != &e.camera_id).unwrap_or(false) || !kind_ok(&e.types) {
+                continue;
+            }
+            let when = chrono::Local.timestamp_millis_opt(e.when_ms).single();
+            let (day, time) = match when {
+                Some(t) => {
+                    let d = t.date_naive();
+                    let day = if d == today {
+                        "Today".to_string()
+                    } else if Some(d) == today.pred_opt() {
+                        "Yesterday".to_string()
+                    } else {
+                        t.format("%A %e %B").to_string().replace("  ", " ")
+                    };
+                    (day, t.format("%H:%M:%S").to_string())
                 }
-            })
-            .collect();
+                None => (String::new(), e.when.clone()),
+            };
+            let first = last_day.as_ref() != Some(&day);
+            last_day = Some(day.clone());
+            let img = e.thumbnail.as_ref().and_then(|p| slint::Image::load_from_path(std::path::Path::new(p)).ok());
+            rows.push(HistoryRow {
+                time: s(&time),
+                day: s(&day),
+                first_of_day: first,
+                camera: s(&e.camera_name),
+                camera_id: s(&e.camera_id),
+                types: s(&if e.types.is_empty() { "Motion".to_string() } else { e.types.iter().map(|t| t.label()).collect::<Vec<_>>().join(", ") }),
+                outcome: s(&e.outcome),
+                has_thumb: img.is_some(),
+                thumb: img.unwrap_or_default(),
+            });
+        }
+        w.set_total(self.history.iter().count() as i32);
         w.set_rows(ModelRc::new(VecModel::from(rows)));
     }
 
@@ -647,10 +727,42 @@ impl App {
                     w.set_mic_testing(false);
                 }
             }
-            UiAct::HistoryOpen(i) => {
-                let cam = self.history.iter().nth(i as usize).map(|e| e.camera_id.clone());
-                if let Some(c) = cam {
-                    self.open_live(&c);
+            UiAct::HistoryOpen(id) => {
+                if !id.is_empty() {
+                    self.open_live(&id);
+                }
+            }
+            UiAct::HistoryFilter => self.refresh_history(),
+            UiAct::BrowseSnapshots => {
+                if let Some(p) = sys::folder_dialog("Save snapshots to") {
+                    self.settings.snapshot_dir = p.display().to_string();
+                    self.save();
+                    if let Some(w) = &self.settings_win {
+                        w.set_snapshot_dir(s(&self.settings.snapshot_dir));
+                    }
+                }
+            }
+            UiAct::OpenSnapshots => {
+                let d = self.snapshot_folder();
+                let _ = std::fs::create_dir_all(&d);
+                sys::open_url(&d.display().to_string());
+            }
+            UiAct::SaveGeneral => {
+                let Some(w) = &self.settings_win else { return };
+                let sched = w.get_quiet_schedule().trim().to_string();
+                let on = w.get_quiet_on();
+                match parse_schedule(&sched) {
+                    Ok(ws) if on && ws.is_empty() => {
+                        w.set_general_status(s("Give the quiet hours a time, e.g. daily 23:00-07:00."));
+                    }
+                    Ok(_) => {
+                        self.settings.quiet.enabled = on;
+                        self.settings.quiet.schedule = sched;
+                        self.settings.quiet.doorbell_rings = w.get_quiet_doorbell();
+                        self.save();
+                        w.set_general_status(s(if on { "Quiet hours saved." } else { "Quiet hours are off." }));
+                    }
+                    Err(e) => w.set_general_status(s(&e)),
                 }
             }
             UiAct::HistoryClear => {
@@ -690,6 +802,9 @@ fn wire_settings(w: &SettingsWindow) {
     w.on_export_settings(|| q(UiAct::Export));
     w.on_import_settings(|| q(UiAct::Import));
     w.on_open_log_folder(|| q(UiAct::OpenLogFolder));
+    w.on_browse_snapshots(|| q(UiAct::BrowseSnapshots));
+    w.on_open_snapshots(|| q(UiAct::OpenSnapshots));
+    w.on_save_general(|| q(UiAct::SaveGeneral));
     w.window().on_close_requested(|| {
         q(UiAct::SettingsClosed);
         slint::CloseRequestResponse::HideWindow

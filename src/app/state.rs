@@ -430,6 +430,18 @@ impl App {
         }
     }
 
+    pub fn snapshot_folder(&self) -> std::path::PathBuf {
+        self.snap_dir()
+    }
+
+    fn snap_dir(&self) -> std::path::PathBuf {
+        if self.settings.snapshot_dir.trim().is_empty() {
+            sys::snapshots_dir()
+        } else {
+            std::path::PathBuf::from(self.settings.snapshot_dir.trim())
+        }
+    }
+
     fn snoozed(&self) -> bool {
         match self.snooze {
             Snooze::Off => false,
@@ -470,6 +482,12 @@ impl App {
         if self.snoozed() {
             if started {
                 self.add_history(camera, &shown, "Snoozed");
+            }
+            return;
+        }
+        if self.settings.quiet.active(local_week_minute().0, local_week_minute().1) {
+            if started {
+                self.add_history(camera, &shown, "Quiet hours");
             }
             return;
         }
@@ -832,7 +850,7 @@ impl App {
 
     /// Saves the camera window's picture to Pictures\Porchlight and copies it.
     fn snapshot_view(&mut self, id: u64) {
-        let dir = sys::snapshots_dir();
+        let dir = self.snap_dir();
         let r = self.with_view(id, |v| v.surface.as_ref().map(|s| s.snapshot(&dir))).flatten();
         match r {
             Some(Ok(path)) => {
@@ -848,7 +866,7 @@ impl App {
     }
 
     fn snapshot_tile(&mut self, i: usize) {
-        let dir = sys::snapshots_dir();
+        let dir = self.snap_dir();
         let Some(v) = &mut self.viewer else { return };
         let r = v.tiles.get(i).map(|t| t.surface.snapshot(&dir));
         match r {
@@ -902,7 +920,7 @@ impl App {
             6 => Btn::ZoomReset,
             7 => Btn::Open,
             8 => {
-                sys::open_url(&sys::snapshots_dir().display().to_string());
+                sys::open_url(&self.snap_dir().display().to_string());
                 return;
             }
             9 => Btn::Close,
@@ -983,6 +1001,10 @@ impl App {
         }
         if self.snoozed() {
             self.add_history(camera, &[AlertType::DoorbellRing], "Missed (snoozed)");
+            return;
+        }
+        if !self.settings.quiet.doorbell_rings && self.settings.quiet.active(wd, min) {
+            self.add_history(camera, &[AlertType::DoorbellRing], "Missed (quiet hours)");
             return;
         }
         if let Some(&id) = self.alert_views.get(camera) {
@@ -1378,7 +1400,7 @@ impl App {
             6 => ViewerCmd::Button(i, Btn::FullScreen),
             7 => ViewerCmd::Button(i, Btn::OnTop),
             8 => {
-                sys::open_url(&sys::snapshots_dir().display().to_string());
+                sys::open_url(&self.snap_dir().display().to_string());
                 return;
             }
             9 => ViewerCmd::Button(i, Btn::Close),

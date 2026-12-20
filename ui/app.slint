@@ -1,54 +1,149 @@
-import { Button, CheckBox, ComboBox, LineEdit, SpinBox, Slider, ScrollView, ListView, Palette, VerticalBox, HorizontalBox, GroupBox } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, LineEdit, SpinBox, Slider, Switch, ScrollView, ListView, Palette } from "std-widgets.slint";
 
 export struct RuleRow { name: string, enabled: bool, summary: string }
 export struct Check { label: string, checked: bool }
 export struct LayoutRow { name: string, count: int }
-export struct HistoryRow { time: string, camera: string, types: string, outcome: string, thumb: image, has-thumb: bool }
+export struct HistoryRow { time: string, day: string, camera: string, camera-id: string, types: string, outcome: string, thumb: image, has-thumb: bool, first-of-day: bool }
 
-component SideItem inherits Rectangle {
-    in property <string> text;
-    in property <bool> selected;
-    callback clicked();
-    height: 34px;
-    border-radius: 6px;
-    background: selected ? Palette.accent-background.transparentize(0.75) : (ta.has-hover ? Palette.control-background : transparent);
-    ta := TouchArea { clicked => { root.clicked(); } }
-    Text { x: 12px; text: root.text; vertical-alignment: center; color: Palette.foreground; font-weight: selected ? 600 : 400; }
+// Windows 11 Settings look: a darker page, lighter cards with a hairline border.
+export global Look {
+    in-out property <string> icon-font: "Segoe Fluent Icons";
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> page: dark ? #202020 : #f3f3f3;
+    out property <color> nav: dark ? #202020 : #f3f3f3;
+    out property <color> card: dark ? #2b2b2b : #fbfbfb;
+    out property <color> card-hover: dark ? #323232 : #f6f6f6;
+    out property <color> card-border: dark ? #1d1d1d : #e5e5e5;
+    out property <color> nav-hover: dark ? #2d2d2d : #eaeaea;
+    out property <color> nav-selected: dark ? #2d2d2d : #eaeaea;
+    out property <color> text: dark ? #ffffff : #1a1a1a;
+    out property <color> text-dim: dark ? #cfcfcf : #5d5d5d;
+    out property <color> text-faint: dark ? #9d9d9d : #8a8a8a;
+    out property <color> ok: dark ? #6ccb5f : #0f7b0f;
+    out property <color> warn: dark ? #fce100 : #9d5d00;
+    out property <color> bad: dark ? #ff99a4 : #c42b1c;
 }
 
-component Label inherits Text {
+component Icon inherits Text {
+    font-family: Look.icon-font;
+    font-size: 16px;
+    color: Look.text;
     vertical-alignment: center;
-    color: Palette.foreground;
+    horizontal-alignment: center;
+}
+
+component NavItem inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> selected;
+    callback clicked();
+    height: 36px;
+    border-radius: 5px;
+    background: selected ? Look.nav-selected : (ta.has-hover ? Look.nav-hover : transparent);
+    ta := TouchArea { clicked => { root.clicked(); } }
+    if selected: Rectangle {
+        x: 0;
+        width: 3px;
+        height: 16px;
+        border-radius: 1.5px;
+        background: Palette.accent-background;
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        spacing: 14px;
+        Icon { text: root.icon; width: 18px; }
+        Text { text: root.text; vertical-alignment: center; color: Look.text; font-size: 14px; }
+    }
 }
 
 component Hint inherits Text {
     wrap: word-wrap;
     font-size: 12px;
-    color: Palette.foreground.transparentize(0.35);
-}
-
-component Row inherits HorizontalLayout {
-    in property <string> label;
-    in property <length> label-width: 170px;
-    spacing: 10px;
-    Label { text: root.label; width: root.label-width; }
+    color: Look.text-dim;
 }
 
 component PageTitle inherits Text {
-    font-size: 20px;
+    font-size: 28px;
     font-weight: 600;
-    color: Palette.foreground;
+    color: Look.text;
+}
+
+component SectionTitle inherits Text {
+    font-size: 14px;
+    font-weight: 600;
+    color: Look.text;
+}
+
+// A settings card: icon, title and description on the left, the control on the right.
+component SettingCard inherits Rectangle {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> description;
+    in property <length> control-width: 260px;
+    min-height: 68px;
+    border-radius: 6px;
+    background: Look.card;
+    border-width: 1px;
+    border-color: Look.card-border;
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 16px;
+        if root.icon != "": Icon { text: root.icon; width: 20px; font-size: 18px; }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            Text { text: root.title; color: Look.text; font-size: 14px; wrap: word-wrap; }
+            if root.description != "": Text { text: root.description; color: Look.text-dim; font-size: 12px; wrap: word-wrap; }
+        }
+        HorizontalLayout {
+            width: root.control-width;
+            alignment: end;
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                @children
+            }
+        }
+    }
+}
+
+// A plain card for free-form content.
+component Card inherits Rectangle {
+    border-radius: 6px;
+    background: Look.card;
+    border-width: 1px;
+    border-color: Look.card-border;
+}
+
+component FieldRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <length> label-width: 150px;
+    spacing: 10px;
+    Text { text: root.label; width: root.label-width; vertical-alignment: center; color: Look.text; }
+}
+
+component StatusDot inherits Rectangle {
+    in property <int> state; // 0 ok, 1 busy, 2 bad
+    width: 10px;
+    height: 10px;
+    border-radius: 5px;
+    background: state == 0 ? Look.ok : (state == 1 ? Look.warn : Look.bad);
 }
 
 export component SettingsWindow inherits Window {
     title: "Porchlight Settings";
-    preferred-width: 900px;
-    preferred-height: 640px;
-    min-width: 760px;
-    min-height: 520px;
+    preferred-width: 980px;
+    preferred-height: 700px;
+    min-width: 820px;
+    min-height: 560px;
+    background: Look.page;
     icon: @image-url("../assets/icon-64.png");
 
     in-out property <int> page: 0;
+    public function set-scheme(dark: bool) { Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light; }
 
     // connection
     in-out property <string> address1;
@@ -60,9 +155,23 @@ export component SettingsWindow inherits Window {
     in-out property <string> password;
     in property <bool> password-saved;
     in property <string> conn-status;
+    in property <int> conn-state: 1;
     in property <string> fingerprints;
     callback save-connection();
     callback forget-pins();
+
+    // general
+    in-out property <bool> autostart;
+    in-out property <string> snapshot-dir;
+    in property <string> snapshot-default;
+    in-out property <bool> quiet-on;
+    in-out property <string> quiet-schedule;
+    in-out property <bool> quiet-doorbell: true;
+    in property <string> general-status;
+    callback set-autostart(bool);
+    callback browse-snapshots();
+    callback open-snapshots();
+    callback save-general();
 
     // rules
     in property <[RuleRow]> rules;
@@ -103,6 +212,7 @@ export component SettingsWindow inherits Window {
     in property <[LayoutRow]> layouts;
     in-out property <string> new-layout-name;
     in-out property <bool> wall-at-start;
+    in property <int> wall-count;
     callback save-layout();
     callback restore-layout(int);
     callback delete-layout(int);
@@ -147,87 +257,224 @@ export component SettingsWindow inherits Window {
 
     // about
     in property <string> version;
-    in-out property <bool> autostart;
     in property <string> about-status;
-    callback set-autostart(bool);
     callback export-settings();
     callback import-settings();
     callback open-log-folder();
 
     HorizontalLayout {
         padding: 0px;
+        // ---------------------------------------------------------------- navigation
         Rectangle {
-            width: 190px;
-            background: Palette.alternate-background;
+            width: 250px;
+            background: Look.nav;
             VerticalLayout {
-                padding: 10px;
-                spacing: 2px;
-                Text { text: "Porchlight"; font-size: 18px; font-weight: 700; color: Palette.foreground; height: 44px; vertical-alignment: center; }
-                SideItem { text: "Connection"; selected: root.page == 0; clicked => { root.page = 0; } }
-                SideItem { text: "Alert rules"; selected: root.page == 1; clicked => { root.page = 1; } }
-                SideItem { text: "Popups"; selected: root.page == 2; clicked => { root.page = 2; } }
-                SideItem { text: "Camera wall"; selected: root.page == 3; clicked => { root.page = 3; } }
-                SideItem { text: "Doorbell and audio"; selected: root.page == 4; clicked => { root.page = 4; } }
-                SideItem { text: "Hotkeys"; selected: root.page == 5; clicked => { root.page = 5; } }
-                SideItem { text: "Updates"; selected: root.page == 6; clicked => { root.page = 6; } }
-                SideItem { text: "About"; selected: root.page == 7; clicked => { root.page = 7; } }
+                padding: 12px;
+                padding-top: 16px;
+                spacing: 3px;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-bottom: 14px;
+                    spacing: 12px;
+                    Image { source: @image-url("../assets/icon-64.png"); width: 36px; height: 36px; }
+                    VerticalLayout {
+                        alignment: center;
+                        Text { text: "Porchlight"; font-size: 15px; font-weight: 600; color: Look.text; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            VerticalLayout { alignment: center; StatusDot { state: root.conn-state; width: 8px; height: 8px; border-radius: 4px; } }
+                            Text { text: root.conn-state == 0 ? "Connected" : (root.conn-state == 1 ? "Connecting" : "Not connected"); font-size: 12px; color: Look.text-dim; }
+                        }
+                    }
+                }
+                NavItem { icon: "\u{E968}"; text: "Connection"; selected: root.page == 0; clicked => { root.page = 0; } }
+                NavItem { icon: "\u{E713}"; text: "General"; selected: root.page == 8; clicked => { root.page = 8; } }
+                NavItem { icon: "\u{EA8F}"; text: "Alert rules"; selected: root.page == 1; clicked => { root.page = 1; } }
+                NavItem { icon: "\u{E737}"; text: "Popups"; selected: root.page == 2; clicked => { root.page = 2; } }
+                NavItem { icon: "\u{ECA5}"; text: "Camera wall"; selected: root.page == 3; clicked => { root.page = 3; } }
+                NavItem { icon: "\u{E717}"; text: "Doorbell and audio"; selected: root.page == 4; clicked => { root.page = 4; } }
+                NavItem { icon: "\u{E765}"; text: "Hotkeys"; selected: root.page == 5; clicked => { root.page = 5; } }
+                NavItem { icon: "\u{E895}"; text: "Updates"; selected: root.page == 6; clicked => { root.page = 6; } }
+                NavItem { icon: "\u{E946}"; text: "About"; selected: root.page == 7; clicked => { root.page = 7; } }
                 Rectangle {}
             }
         }
 
         // ---------------------------------------------------------------- pages
         Rectangle {
+            background: Look.page;
+
             if root.page == 0: ScrollView {
                 VerticalLayout {
-                    padding: 24px;
-                    spacing: 12px;
+                    padding: 28px;
+                    padding-top: 20px;
+                    spacing: 6px;
                     alignment: start;
                     PageTitle { text: "Connection"; }
-                    Hint { text: "Porchlight talks straight to your UniFi console. Give its LAN address first and, for use away from home, the address it has over your VPN. They are tried in that order."; }
-                    Row { label: "Console address"; LineEdit { text <=> root.address1; placeholder-text: "192.168.1.1"; } }
-                    Row { label: "Second address (VPN)"; LineEdit { text <=> root.address2; placeholder-text: "optional, e.g. 10.10.0.1"; } }
-                    Row { label: "Sign in with"; ComboBox { model: ["API key (recommended)", "Username and password"]; current-index <=> root.auth-mode; } }
-                    if root.auth-mode == 0: Row {
-                        label: "API key";
-                        LineEdit { text <=> root.api-key; input-type: InputType.password; placeholder-text: root.api-key-saved ? "saved - type to replace" : "paste the key from Protect"; }
+                    Rectangle { height: 8px; }
+                    Card {
+                        HorizontalLayout {
+                            padding: 18px;
+                            spacing: 14px;
+                            VerticalLayout { alignment: center; StatusDot { state: root.conn-state; width: 12px; height: 12px; border-radius: 6px; } }
+                            Text { text: root.conn-status; wrap: word-wrap; color: Look.text; font-size: 14px; vertical-alignment: center; }
+                        }
                     }
-                    if root.auth-mode == 0: Hint { text: "Create the key in Protect: Settings > Control Plane > Integrations > Create API key. Turn on RTSP for each camera you want to watch (camera > Settings > Advanced)."; }
-                    if root.auth-mode == 1: Row { label: "Username"; LineEdit { text <=> root.username; placeholder-text: "a local view-only user"; } }
-                    if root.auth-mode == 1: Row {
-                        label: "Password";
-                        LineEdit { text <=> root.password; input-type: InputType.password; placeholder-text: root.password-saved ? "saved - type to replace" : ""; }
+                    Rectangle { height: 10px; }
+                    SectionTitle { text: "Console"; }
+                    Hint { text: "Porchlight talks straight to your UniFi console. Give its LAN address first and, for use away from home, the address it has over your VPN. They are tried in that order. Video always comes from the console directly."; }
+                    SettingCard {
+                        icon: "\u{E968}";
+                        title: "Console address";
+                        description: "LAN address or name, e.g. 192.168.1.1";
+                        control-width: 300px;
+                        LineEdit { width: 296px; text <=> root.address1; placeholder-text: "192.168.1.1"; }
                     }
+                    SettingCard {
+                        icon: "\u{E8AF}";
+                        title: "Second address";
+                        description: "Optional, e.g. over your VPN";
+                        control-width: 300px;
+                        LineEdit { width: 296px; text <=> root.address2; placeholder-text: "10.10.0.1"; }
+                    }
+                    SettingCard {
+                        icon: "\u{E72E}";
+                        title: "Sign in with";
+                        description: root.auth-mode == 0 ? "Protect > Settings > Control Plane > Integrations > Create API key" : "A local Protect user; view-only is enough";
+                        control-width: 300px;
+                        ComboBox { width: 296px; model: ["API key (recommended)", "Username and password"]; current-index <=> root.auth-mode; }
+                    }
+                    if root.auth-mode == 0: SettingCard {
+                        icon: "\u{E8D7}";
+                        title: "API key";
+                        description: root.api-key-saved ? "Saved and encrypted for your Windows account" : "Paste the key from Protect";
+                        control-width: 300px;
+                        LineEdit { width: 296px; text <=> root.api-key; input-type: InputType.password; placeholder-text: root.api-key-saved ? "saved, type to replace" : "API key"; }
+                    }
+                    if root.auth-mode == 1: SettingCard {
+                        icon: "\u{E77B}";
+                        title: "Username";
+                        control-width: 300px;
+                        LineEdit { width: 296px; text <=> root.username; placeholder-text: "a local view-only user"; }
+                    }
+                    if root.auth-mode == 1: SettingCard {
+                        icon: "\u{E8D7}";
+                        title: "Password";
+                        description: root.password-saved ? "Saved and encrypted for your Windows account" : "";
+                        control-width: 300px;
+                        LineEdit { width: 296px; text <=> root.password; input-type: InputType.password; placeholder-text: root.password-saved ? "saved, type to replace" : ""; }
+                    }
+                    Rectangle { height: 4px; }
                     HorizontalLayout {
                         alignment: start;
                         spacing: 8px;
                         Button { text: "Save and connect"; primary: true; clicked => { root.save-connection(); } }
+                    }
+                    Rectangle { height: 10px; }
+                    SectionTitle { text: "Security"; }
+                    SettingCard {
+                        icon: "\u{E72E}";
+                        title: "Pinned certificates";
+                        description: root.fingerprints;
+                        control-width: 180px;
                         Button { text: "Forget certificates"; clicked => { root.forget-pins(); } }
                     }
-                    Text { text: root.conn-status; wrap: word-wrap; color: Palette.foreground; }
-                    Hint { text: root.fingerprints; }
+                    Hint { text: "Cameras need RTSP turned on to be watched (in Protect: camera > Settings > Advanced). Porchlight never changes console or camera settings."; }
+                }
+            }
+
+            if root.page == 8: ScrollView {
+                VerticalLayout {
+                    padding: 28px;
+                    padding-top: 20px;
+                    spacing: 6px;
+                    alignment: start;
+                    PageTitle { text: "General"; }
+                    Rectangle { height: 8px; }
+                    SettingCard {
+                        icon: "\u{E7E8}";
+                        title: "Start with Windows";
+                        description: "Porchlight waits in the notification area";
+                        control-width: 120px;
+                        Switch { checked <=> root.autostart; toggled => { root.set-autostart(self.checked); } }
+                    }
+                    Rectangle { height: 10px; }
+                    SectionTitle { text: "Snapshots"; }
+                    SettingCard {
+                        icon: "\u{E722}";
+                        title: "Save snapshots to";
+                        description: root.snapshot-dir == "" ? root.snapshot-default : root.snapshot-dir;
+                        control-width: 200px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button { text: "Change"; clicked => { root.browse-snapshots(); } }
+                            Button { text: "Open"; clicked => { root.open-snapshots(); } }
+                        }
+                    }
+                    Hint { text: "Take a snapshot with the camera button or S in any camera window. It is saved as a JPEG here and also copied to the clipboard."; }
+                    Rectangle { height: 10px; }
+                    SectionTitle { text: "Quiet hours"; }
+                    SettingCard {
+                        icon: "\u{E708}";
+                        title: "Quiet hours";
+                        description: "Alerts are only written to the history: no popups, no sounds";
+                        control-width: 120px;
+                        Switch { checked <=> root.quiet-on; toggled => { root.save-general(); } }
+                    }
+                    if root.quiet-on: SettingCard {
+                        icon: "\u{E823}";
+                        title: "When";
+                        description: "e.g. daily 23:00-07:00  or  Mon-Fri 22:00-06:30; weekends 00:00-09:00";
+                        control-width: 300px;
+                        LineEdit { width: 296px; text <=> root.quiet-schedule; placeholder-text: "daily 23:00-07:00"; edited => { } accepted => { root.save-general(); } }
+                    }
+                    if root.quiet-on: SettingCard {
+                        icon: "\u{E717}";
+                        title: "Doorbell rings still ring";
+                        description: "A ring during quiet hours opens the call as usual";
+                        control-width: 120px;
+                        Switch { checked <=> root.quiet-doorbell; toggled => { root.save-general(); } }
+                    }
+                    if root.quiet-on: HorizontalLayout { alignment: start; Button { text: "Save quiet hours"; primary: true; clicked => { root.save-general(); } } }
+                    Hint { text: root.general-status; color: Look.text; }
                 }
             }
 
             if root.page == 1: HorizontalLayout {
-                padding: 24px;
-                spacing: 16px;
+                padding: 28px;
+                padding-top: 20px;
+                spacing: 20px;
                 VerticalLayout {
-                    width: 250px;
+                    width: 270px;
                     spacing: 8px;
                     PageTitle { text: "Alert rules"; }
-                    Hint { text: "Checked in order; the first rule that matches decides."; }
-                    ListView {
-                        for r[i] in root.rules: Rectangle {
-                            height: 46px;
-                            border-radius: 6px;
-                            background: i == root.rule-index ? Palette.accent-background.transparentize(0.75) : (rta.has-hover ? Palette.control-background : transparent);
-                            rta := TouchArea { clicked => { root.select-rule(i); } }
-                            VerticalLayout {
-                                padding-left: 10px;
-                                padding-top: 4px;
-                                padding-bottom: 4px;
-                                Text { text: (r.enabled ? "" : "(off) ") + r.name; font-weight: 600; color: Palette.foreground; overflow: elide; }
-                                Text { text: r.summary; font-size: 11px; color: Palette.foreground.transparentize(0.4); overflow: elide; }
+                    Hint { text: "Checked from the top; the first rule that matches an alert decides what happens."; }
+                    Card {
+                        ListView {
+                            for r[i] in root.rules: Rectangle {
+                                height: 58px;
+                                rta := TouchArea { clicked => { root.select-rule(i); } }
+                                Rectangle {
+                                    x: 4px;
+                                    width: parent.width - 8px;
+                                    y: 3px;
+                                    height: parent.height - 6px;
+                                    border-radius: 5px;
+                                    background: i == root.rule-index ? Look.nav-selected : (rta.has-hover ? Look.card-hover : transparent);
+                                }
+                                if i == root.rule-index: Rectangle { x: 4px; width: 3px; height: 18px; border-radius: 1.5px; background: Palette.accent-background; }
+                                HorizontalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 10px;
+                                    spacing: 10px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text { text: r.name; font-weight: 600; color: r.enabled ? Look.text : Look.text-faint; overflow: elide; }
+                                        Text { text: r.enabled ? r.summary : "Off · " + r.summary; font-size: 11px; color: Look.text-dim; overflow: elide; }
+                                    }
+                                }
                             }
                         }
                     }
@@ -239,177 +486,416 @@ export component SettingsWindow inherits Window {
                         Button { text: "Down"; enabled: root.rule-index >= 0 && root.rule-index < root.rules.length - 1; clicked => { root.move-rule(1); } }
                     }
                 }
-                if root.rule-index >= 0: ScrollView {
+                if root.rule-index >= 0: rsv := ScrollView {
                     VerticalLayout {
-                        spacing: 10px;
+                        width: rsv.visible-width - 8px;
+                        spacing: 6px;
                         alignment: start;
-                        padding-right: 12px;
-                        Row { label-width: 130px; label: "Name"; LineEdit { text <=> root.r-name; } }
-                        CheckBox { text: "Rule is on"; checked <=> root.r-enabled; }
-                        Text { text: "Cameras"; font-weight: 600; color: Palette.foreground; }
-                        CheckBox { text: "All cameras"; checked <=> root.r-all-cameras; }
-                        if !root.r-all-cameras: VerticalLayout {
-                            spacing: 2px;
-                            for c[i] in root.r-cameras: CheckBox { text: c.label; checked: c.checked; toggled => { root.toggle-rule-camera(i); } }
-                        }
-                        Text { text: "Alert types"; font-weight: 600; color: Palette.foreground; }
-                        GridLayout {
-                            spacing: 2px;
-                            for t[i] in root.r-types: CheckBox {
-                                row: i / 3;
-                                col: mod(i, 3);
-                                text: t.label;
-                                checked: t.checked;
-                                toggled => { root.toggle-rule-type(i); }
+                        padding-right: 14px;
+                        padding-top: 4px;
+                        Card {
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 10px;
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    LineEdit { text <=> root.r-name; placeholder-text: "Rule name"; }
+                                    Switch { checked <=> root.r-enabled; }
+                                }
                             }
                         }
-                        Row { label-width: 130px; label: "Action"; ComboBox { model: ["Popup", "Doorbell call", "Notification only", "Ignore"]; current-index <=> root.r-action; } }
-                        Row { label-width: 130px; label: "Linger (s)"; SpinBox { minimum: 0; maximum: 300; value <=> root.r-linger; } }
-                        Row { label-width: 130px; label: "Max popup (s)"; SpinBox { minimum: 10; maximum: 3600; value <=> root.r-max; } }
-                        Row { label-width: 130px; label: "Cooldown (s)"; SpinBox { minimum: 0; maximum: 3600; value <=> root.r-cooldown; } }
-                        Row { label-width: 130px; label: "Stream"; ComboBox { model: ["Low (substream)", "High"]; current-index <=> root.r-stream; } }
-                        CheckBox { text: "Start with sound on"; checked <=> root.r-unmuted; }
-                        Row {
-                            label-width: 130px;
-                            label: "Chime";
-                            LineEdit { text <=> root.r-chime; placeholder-text: "none"; }
-                            Button { text: "Browse"; clicked => { root.browse-chime(); } }
+                        Card {
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 6px;
+                                SectionTitle { text: "Cameras"; }
+                                CheckBox { text: "All cameras"; checked <=> root.r-all-cameras; }
+                                if !root.r-all-cameras: GridLayout {
+                                    spacing: 2px;
+                                    for c[i] in root.r-cameras: CheckBox { row: i / 2; col: mod(i, 2); text: c.label; checked: c.checked; toggled => { root.toggle-rule-camera(i); } }
+                                }
+                            }
                         }
-                        Row { label-width: 130px; label: "Schedule"; LineEdit { text <=> root.r-schedule; placeholder-text: "always"; } }
-                        Hint { text: "Examples: always  |  Mon-Fri 22:00-06:00  |  weekends 08:00-20:00; Wed 12:00-13:00"; }
-                        Text { text: root.r-error; color: #ef4444; wrap: word-wrap; }
-                        HorizontalLayout { alignment: start; Button { text: "Apply"; primary: true; clicked => { root.apply-rule(); } } }
+                        Card {
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 6px;
+                                SectionTitle { text: "Alert types"; }
+                                GridLayout {
+                                    spacing: 2px;
+                                    for t[i] in root.r-types: CheckBox {
+                                        row: i / 2;
+                                        col: mod(i, 2);
+                                        text: t.label;
+                                        checked: t.checked;
+                                        toggled => { root.toggle-rule-type(i); }
+                                    }
+                                }
+                            }
+                        }
+                        Card {
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 10px;
+                                SectionTitle { text: "What happens"; }
+                                FieldRow { label: "Action"; ComboBox { model: ["Popup", "Doorbell call", "Notification only", "Ignore"]; current-index <=> root.r-action; } }
+                                FieldRow { label: "Stream"; ComboBox { model: ["Low (substream)", "High"]; current-index <=> root.r-stream; } }
+                                FieldRow { label: "Stay open (s)"; SpinBox { minimum: 0; maximum: 300; value <=> root.r-linger; } }
+                                Hint { text: "How long the popup stays after the camera goes quiet."; }
+                                FieldRow { label: "At most (s)"; SpinBox { minimum: 10; maximum: 3600; value <=> root.r-max; } }
+                                FieldRow { label: "Cooldown (s)"; SpinBox { minimum: 0; maximum: 3600; value <=> root.r-cooldown; } }
+                                Hint { text: "After a popup closes, the same camera stays quiet this long."; }
+                                CheckBox { text: "Start with sound on"; checked <=> root.r-unmuted; }
+                                FieldRow {
+                                    label: "Chime";
+                                    LineEdit { text <=> root.r-chime; placeholder-text: "none"; }
+                                    Button { text: "Browse"; clicked => { root.browse-chime(); } }
+                                }
+                                FieldRow { label: "Schedule"; LineEdit { text <=> root.r-schedule; placeholder-text: "always"; } }
+                                Hint { text: "Examples: always  ·  Mon-Fri 22:00-06:00  ·  weekends 08:00-20:00; Wed 12:00-13:00"; }
+                            }
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 12px;
+                            Button { text: "Apply"; primary: true; clicked => { root.apply-rule(); } }
+                            Text { text: root.r-error; color: root.r-error == "Saved." ? Look.ok : Look.bad; wrap: word-wrap; vertical-alignment: center; }
+                        }
                     }
                 }
             }
 
-            if root.page == 2: VerticalLayout {
-                padding: 24px;
-                spacing: 12px;
-                alignment: start;
-                PageTitle { text: "Popups"; }
-                Row { label: "Show popups on"; ComboBox { model: root.monitors; current-index <=> root.monitor-index; } }
-                Row { label: "Default width (px)"; SpinBox { minimum: 240; maximum: 1600; value <=> root.popup-width; } }
-                CheckBox { text: "Play a short chime when a popup opens"; checked <=> root.popup-chime; }
-                CheckBox { text: "If the camera is on the wall or in the all-camera viewer, flash it instead of opening a popup"; checked <=> root.flash-wall; }
-                Hint { text: "Popups open bottom-right, stack upward and never overlap; at most 5 are open. Drag the header to move one, drag an edge to resize; the size is remembered per camera."; }
-                HorizontalLayout {
+            if root.page == 2: ScrollView {
+                VerticalLayout {
+                    padding: 28px;
+                    padding-top: 20px;
+                    spacing: 6px;
                     alignment: start;
-                    spacing: 8px;
-                    Button { text: "Save"; primary: true; clicked => { root.save-popups(); } }
-                    Button { text: "Forget remembered sizes"; clicked => { root.reset-sizes(); } }
+                    PageTitle { text: "Popups"; }
+                    Rectangle { height: 8px; }
+                    SettingCard {
+                        icon: "\u{E7F4}";
+                        title: "Show popups on";
+                        description: "They open bottom-right and stack upward";
+                        control-width: 280px;
+                        ComboBox { width: 276px; model: root.monitors; current-index <=> root.monitor-index; selected => { root.save-popups(); } }
+                    }
+                    SettingCard {
+                        icon: "\u{E740}";
+                        title: "Popup width";
+                        description: "In pixels, before you resize one. Sizes you drag are remembered per camera.";
+                        control-width: 180px;
+                        SpinBox { width: 176px; minimum: 240; maximum: 1600; value <=> root.popup-width; edited => { root.save-popups(); } }
+                    }
+                    SettingCard {
+                        icon: "\u{E767}";
+                        title: "Chime when a popup opens";
+                        description: "A rule's own chime takes priority";
+                        control-width: 120px;
+                        Switch { checked <=> root.popup-chime; toggled => { root.save-popups(); } }
+                    }
+                    SettingCard {
+                        icon: "\u{ECA5}";
+                        title: "Flash instead of a popup";
+                        description: "When the camera is already open on the wall or in the all-camera viewer";
+                        control-width: 120px;
+                        Switch { checked <=> root.flash-wall; toggled => { root.save-popups(); } }
+                    }
+                    SettingCard {
+                        icon: "\u{E72C}";
+                        title: "Remembered sizes";
+                        description: "Go back to the default width for every camera";
+                        control-width: 120px;
+                        Button { text: "Reset"; clicked => { root.reset-sizes(); } }
+                    }
+                    Rectangle { height: 6px; }
+                    Hint { text: "In a popup: drag anywhere to move it, drag an edge to resize, scroll to zoom, double-click for full screen, right-click for more. Pin keeps it open."; }
                 }
             }
 
-            if root.page == 3: VerticalLayout {
-                padding: 24px;
-                spacing: 12px;
-                alignment: start;
-                PageTitle { text: "Camera wall"; }
-                Hint { text: "Pick cameras for the wall from the tray menu (Camera wall). Each opens as its own window that snaps to screen edges and to the others. Save the arrangement here as a layout."; }
-                Row {
-                    label: "Save current wall as";
-                    LineEdit { text <=> root.new-layout-name; placeholder-text: "e.g. Night"; }
-                    Button { text: "Save"; clicked => { root.save-layout(); } }
+            if root.page == 3: ScrollView {
+                VerticalLayout {
+                    padding: 28px;
+                    padding-top: 20px;
+                    spacing: 6px;
+                    alignment: start;
+                    PageTitle { text: "Camera wall"; }
+                    Hint { text: "Click cameras in the tray flyout to open each in its own window. Windows snap to screen edges and to each other and remember where they were. Save the arrangement as a layout to bring it back later."; }
+                    Rectangle { height: 6px; }
+                    SettingCard {
+                        icon: "\u{E7B8}";
+                        title: "Open the wall at start";
+                        description: "Reopen the camera windows that were open when Porchlight closed";
+                        control-width: 120px;
+                        Switch { checked <=> root.wall-at-start; toggled => { root.save-wall-options(); } }
+                    }
+                    Rectangle { height: 10px; }
+                    SectionTitle { text: "Layouts"; }
+                    SettingCard {
+                        icon: "\u{E74E}";
+                        title: "Save the current wall";
+                        description: root.wall-count == 0 ? "No camera windows are open right now" : (root.wall-count == 1 ? "1 camera window is open" : root.wall-count + " camera windows are open");
+                        control-width: 320px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            LineEdit { width: 220px; text <=> root.new-layout-name; placeholder-text: "Name, e.g. Night"; }
+                            Button { text: "Save"; enabled: root.wall-count > 0; clicked => { root.save-layout(); } }
+                        }
+                    }
+                    for l[i] in root.layouts: SettingCard {
+                        icon: "\u{F0E2}";
+                        title: l.name;
+                        description: l.count == 1 ? "1 camera" : l.count + " cameras";
+                        control-width: 200px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button { text: "Open"; primary: true; clicked => { root.restore-layout(i); } }
+                            Button { text: "Delete"; clicked => { root.delete-layout(i); } }
+                        }
+                    }
+                    if root.layouts.length == 0: Hint { text: "No layouts saved yet. Saved layouts also appear in the tray menu."; }
                 }
-                for l[i] in root.layouts: HorizontalLayout {
-                    spacing: 8px;
-                    Label { text: l.name + "  (" + l.count + " cameras)"; }
-                    Rectangle {}
-                    Button { text: "Open"; clicked => { root.restore-layout(i); } }
-                    Button { text: "Delete"; clicked => { root.delete-layout(i); } }
-                }
-                CheckBox { text: "Open the wall as it was when Porchlight starts"; checked <=> root.wall-at-start; toggled => { root.save-wall-options(); } }
             }
 
             if root.page == 4: ScrollView {
                 VerticalLayout {
-                    padding: 24px;
-                    spacing: 12px;
+                    padding: 28px;
+                    padding-top: 20px;
+                    spacing: 6px;
                     alignment: start;
                     PageTitle { text: "Doorbell and audio"; }
-                    Hint { text: "A ring opens a call popup when the Doorbell rule is on and alerts are not snoozed. Answer opens two-way talk."; }
-                    Row {
-                        label: "Ring sound";
-                        LineEdit { text <=> root.ring-sound; placeholder-text: "built-in chime"; }
-                        Button { text: "Browse"; clicked => { root.browse-ring(); } }
-                        Button { text: "Preview"; clicked => { root.preview-ring(); } }
-                    }
-                    Row { label: "Ring volume"; Slider { minimum: 0; maximum: 100; value: root.ring-volume; changed(v) => { root.ring-volume = v; } } Label { text: root.ring-volume; width: 40px; } }
-                    CheckBox { text: "Repeat the ring until answered"; checked <=> root.ring-repeat; }
-                    Row { label: "Ring for (s)"; SpinBox { minimum: 5; maximum: 120; value <=> root.ring-timeout; } }
-                    Row { label: "Microphone"; ComboBox { model: root.mic-devices; current-index <=> root.mic-index; } }
-                    Row { label: "Speaker"; ComboBox { model: root.speaker-devices; current-index <=> root.speaker-index; } }
-                    Row { label: "Talk mode"; ComboBox { model: ["Open mic (echo cancelling)", "Push to talk"]; current-index <=> root.talk-mode; } }
-                    CheckBox { text: "Close the popup when I hang up"; checked <=> root.close-on-hangup; }
-                    CheckBox { text: "Bring the ring popup to the front"; checked <=> root.bring-to-front; }
-                    HorizontalLayout {
-                        spacing: 10px;
-                        alignment: start;
-                        Button { text: root.mic-testing ? "Stop mic test" : "Test microphone"; clicked => { root.test-mic(); } }
-                        Rectangle {
-                            width: 200px;
-                            height: 10px;
-                            y: 12px;
-                            border-radius: 5px;
-                            background: Palette.control-background;
-                            Rectangle { x: 0; width: parent.width * root.mic-test-level; height: parent.height; border-radius: 5px; background: #22c55e; }
+                    Hint { text: "A ring opens a call popup when the Doorbell rule is on. Answer starts two-way talk through the doorbell's speaker."; }
+                    Rectangle { height: 6px; }
+                    SectionTitle { text: "Ring"; }
+                    SettingCard {
+                        icon: "\u{EA8F}";
+                        title: "Ring sound";
+                        description: root.ring-sound == "" ? "Built-in chime" : root.ring-sound;
+                        control-width: 200px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button { text: "Change"; clicked => { root.browse-ring(); } }
+                            Button { text: "Play"; clicked => { root.preview-ring(); } }
                         }
                     }
+                    SettingCard {
+                        icon: "\u{E767}";
+                        title: "Ring volume";
+                        control-width: 260px;
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Slider { width: 200px; minimum: 0; maximum: 100; value: root.ring-volume; changed(v) => { root.ring-volume = v; } }
+                            Text { text: root.ring-volume; width: 32px; color: Look.text; vertical-alignment: center; horizontal-alignment: right; }
+                        }
+                    }
+                    SettingCard {
+                        icon: "\u{E8EE}";
+                        title: "Repeat the ring until answered";
+                        control-width: 120px;
+                        Switch { checked <=> root.ring-repeat; }
+                    }
+                    SettingCard {
+                        icon: "\u{E916}";
+                        title: "Ring for";
+                        description: "Seconds before an unanswered ring stops";
+                        control-width: 160px;
+                        SpinBox { width: 156px; minimum: 5; maximum: 120; value <=> root.ring-timeout; }
+                    }
+                    SettingCard {
+                        icon: "\u{E7C4}";
+                        title: "Bring the ring popup to the front";
+                        control-width: 120px;
+                        Switch { checked <=> root.bring-to-front; }
+                    }
+                    Rectangle { height: 10px; }
+                    SectionTitle { text: "Talk"; }
+                    SettingCard {
+                        icon: "\u{E720}";
+                        title: "Microphone";
+                        control-width: 300px;
+                        ComboBox { width: 296px; model: root.mic-devices; current-index <=> root.mic-index; }
+                    }
+                    SettingCard {
+                        icon: "\u{E7F5}";
+                        title: "Speaker";
+                        description: "For popups and the ring";
+                        control-width: 300px;
+                        ComboBox { width: 296px; model: root.speaker-devices; current-index <=> root.speaker-index; }
+                    }
+                    SettingCard {
+                        icon: "\u{E8BD}";
+                        title: "Talk mode";
+                        description: root.talk-mode == 0 ? "Your mic is live while the call is open" : "Hold the Talk button (or Space) to speak";
+                        control-width: 300px;
+                        ComboBox { width: 296px; model: ["Open mic (echo cancelling)", "Push to talk"]; current-index <=> root.talk-mode; }
+                    }
+                    SettingCard {
+                        icon: "\u{E778}";
+                        title: "Close the popup when I hang up";
+                        control-width: 120px;
+                        Switch { checked <=> root.close-on-hangup; }
+                    }
+                    SettingCard {
+                        icon: "\u{E720}";
+                        title: "Test the microphone";
+                        description: "Speak and watch the level";
+                        control-width: 330px;
+                        HorizontalLayout {
+                            spacing: 10px;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 150px;
+                                    height: 8px;
+                                    border-radius: 4px;
+                                    background: Look.card-border;
+                                    Rectangle { x: 0; width: parent.width * root.mic-test-level; height: parent.height; border-radius: 4px; background: Look.ok; }
+                                }
+                            }
+                            Button { text: root.mic-testing ? "Stop" : "Test"; clicked => { root.test-mic(); } }
+                        }
+                    }
+                    Rectangle { height: 4px; }
                     HorizontalLayout { alignment: start; Button { text: "Save"; primary: true; clicked => { root.save-doorbell(); } } }
                 }
             }
 
-            if root.page == 5: VerticalLayout {
-                padding: 24px;
-                spacing: 12px;
-                alignment: start;
-                PageTitle { text: "Hotkeys"; }
-                Hint { text: "Work from any app. Write them like Ctrl+Alt+V; leave a box empty to turn that hotkey off."; }
-                Row { label: "All cameras"; LineEdit { text <=> root.hk-all; } }
-                Row { label: "Show or hide the wall"; LineEdit { text <=> root.hk-wall; } }
-                Row { label: "Dismiss all popups"; LineEdit { text <=> root.hk-dismiss; } }
-                Row { label: "Snooze / resume"; LineEdit { text <=> root.hk-snooze; } }
-                Row { label: "Answer / hang up"; LineEdit { text <=> root.hk-answer; } }
-                Text { text: root.hk-status; wrap: word-wrap; color: Palette.foreground; }
-                HorizontalLayout { alignment: start; Button { text: "Save"; primary: true; clicked => { root.save-hotkeys(); } } }
-            }
-
-            if root.page == 6: VerticalLayout {
-                padding: 24px;
-                spacing: 12px;
-                alignment: start;
-                PageTitle { text: "Updates"; }
-                Hint { text: "Porchlight checks git.szehner.com at start and every 6 hours. Every download is checked against its SHA-256 and the Porchlight release signature before it is installed."; }
-                Row { label: "Install updates"; ComboBox { model: ["Automatically", "Ask me first", "Never check"]; current-index <=> root.update-mode; selected => { root.save-updates(); } } }
-                Row { label: "Channel"; ComboBox { model: ["Stable releases", "Pre-releases too"]; current-index <=> root.update-channel; selected => { root.save-updates(); } } }
-                Text { text: "This is version " + root.version; color: Palette.foreground; }
-                Text { text: root.update-status; wrap: word-wrap; color: Palette.foreground; }
-                HorizontalLayout {
+            if root.page == 5: ScrollView {
+                VerticalLayout {
+                    padding: 28px;
+                    padding-top: 20px;
+                    spacing: 6px;
                     alignment: start;
-                    spacing: 8px;
-                    Button { text: "Check now"; clicked => { root.check-updates(); } }
-                    if root.update-ready: Button { text: "Update now"; primary: true; clicked => { root.install-update(); } }
+                    PageTitle { text: "Hotkeys"; }
+                    Hint { text: "Work from any app. Write them like Ctrl+Alt+V; leave a box empty to turn that hotkey off."; }
+                    Rectangle { height: 6px; }
+                    SettingCard { icon: "\u{ECA5}"; title: "All cameras"; control-width: 220px; LineEdit { width: 216px; text <=> root.hk-all; placeholder-text: "off"; } }
+                    SettingCard { icon: "\u{E7F4}"; title: "Show or hide the wall"; control-width: 220px; LineEdit { width: 216px; text <=> root.hk-wall; placeholder-text: "off"; } }
+                    SettingCard { icon: "\u{E894}"; title: "Dismiss all popups"; control-width: 220px; LineEdit { width: 216px; text <=> root.hk-dismiss; placeholder-text: "off"; } }
+                    SettingCard { icon: "\u{E708}"; title: "Snooze or resume alerts"; control-width: 220px; LineEdit { width: 216px; text <=> root.hk-snooze; placeholder-text: "off"; } }
+                    SettingCard { icon: "\u{E717}"; title: "Answer or hang up the doorbell"; control-width: 220px; LineEdit { width: 216px; text <=> root.hk-answer; placeholder-text: "off"; } }
+                    Rectangle { height: 4px; }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 12px;
+                        Button { text: "Save"; primary: true; clicked => { root.save-hotkeys(); } }
+                        Text { text: root.hk-status; wrap: word-wrap; color: Look.text-dim; vertical-alignment: center; }
+                    }
+                    Rectangle { height: 10px; }
+                    SectionTitle { text: "In a camera window"; }
+                    Card {
+                        GridLayout {
+                            padding: 16px;
+                            spacing-horizontal: 24px;
+                            spacing-vertical: 6px;
+                            Row { Text { text: "S"; color: Look.text; font-weight: 600; } Text { text: "Snapshot (saved and copied)"; color: Look.text-dim; } }
+                            Row { Text { text: "M"; color: Look.text; font-weight: 600; } Text { text: "Sound on or off"; color: Look.text-dim; } }
+                            Row { Text { text: "F or F11"; color: Look.text; font-weight: 600; } Text { text: "Full screen"; color: Look.text-dim; } }
+                            Row { Text { text: "H"; color: Look.text; font-weight: 600; } Text { text: "HD or low stream"; color: Look.text-dim; } }
+                            Row { Text { text: "P / T"; color: Look.text; font-weight: 600; } Text { text: "Pin popup / keep on top"; color: Look.text-dim; } }
+                            Row { Text { text: "+ / - / 0"; color: Look.text; font-weight: 600; } Text { text: "Zoom in, out, reset (or scroll)"; color: Look.text-dim; } }
+                            Row { Text { text: "Esc / Ctrl+W"; color: Look.text; font-weight: 600; } Text { text: "Leave full screen / close"; color: Look.text-dim; } }
+                            Row { Text { text: "1 to 9, arrows"; color: Look.text; font-weight: 600; } Text { text: "All-camera viewer: enlarge a camera, step through them"; color: Look.text-dim; } }
+                        }
+                    }
                 }
             }
 
-            if root.page == 7: VerticalLayout {
-                padding: 24px;
-                spacing: 12px;
-                alignment: start;
-                PageTitle { text: "About"; }
-                Text { text: "Porchlight " + root.version; color: Palette.foreground; font-weight: 600; }
-                Hint { text: "Pops up UniFi Protect cameras when something happens. Talks only to your console and, for updates, to git.szehner.com. No cloud, no telemetry."; }
-                CheckBox { text: "Start Porchlight with Windows"; checked <=> root.autostart; toggled => { root.set-autostart(self.checked); } }
-                Hint { text: "Move settings to another PC: export here, import there. The API key and password are not exported; enter them once on each PC."; }
-                HorizontalLayout {
+            if root.page == 6: ScrollView {
+                VerticalLayout {
+                    padding: 28px;
+                    padding-top: 20px;
+                    spacing: 6px;
                     alignment: start;
-                    spacing: 8px;
-                    Button { text: "Export settings"; clicked => { root.export-settings(); } }
-                    Button { text: "Import settings"; clicked => { root.import-settings(); } }
-                    Button { text: "Open log folder"; clicked => { root.open-log-folder(); } }
+                    PageTitle { text: "Updates"; }
+                    Rectangle { height: 8px; }
+                    Card {
+                        HorizontalLayout {
+                            padding: 18px;
+                            spacing: 16px;
+                            Icon { text: "\u{E895}"; font-size: 28px; width: 36px; }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text { text: root.update-ready ? "An update is ready" : "Porchlight " + root.version; color: Look.text; font-size: 16px; font-weight: 600; }
+                                Text { text: root.update-status; wrap: word-wrap; color: Look.text-dim; }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 0;
+                                alignment: center;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    if root.update-ready: Button { text: "Update now"; primary: true; clicked => { root.install-update(); } }
+                                    Button { text: "Check now"; clicked => { root.check-updates(); } }
+                                }
+                            }
+                        }
+                    }
+                    Rectangle { height: 6px; }
+                    SettingCard {
+                        icon: "\u{E896}";
+                        title: "Install updates";
+                        description: "Checked at start and every 6 hours";
+                        control-width: 220px;
+                        ComboBox { width: 216px; model: ["Automatically", "Ask me first", "Never check"]; current-index <=> root.update-mode; selected => { root.save-updates(); } }
+                    }
+                    SettingCard {
+                        icon: "\u{E9D9}";
+                        title: "Channel";
+                        description: "Pre-releases get new features first";
+                        control-width: 220px;
+                        ComboBox { width: 216px; model: ["Stable releases", "Pre-releases too"]; current-index <=> root.update-channel; selected => { root.save-updates(); } }
+                    }
+                    Hint { text: "Updates come from git.szehner.com. Every download is checked against its SHA-256 and the Porchlight release signature before it is installed."; }
                 }
-                Text { text: root.about-status; wrap: word-wrap; color: Palette.foreground; }
+            }
+
+            if root.page == 7: ScrollView {
+                VerticalLayout {
+                    padding: 28px;
+                    padding-top: 20px;
+                    spacing: 6px;
+                    alignment: start;
+                    PageTitle { text: "About"; }
+                    Rectangle { height: 8px; }
+                    Card {
+                        HorizontalLayout {
+                            padding: 18px;
+                            spacing: 16px;
+                            Image { source: @image-url("../assets/icon-64.png"); width: 48px; height: 48px; }
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 2px;
+                                Text { text: "Porchlight " + root.version; color: Look.text; font-size: 16px; font-weight: 600; }
+                                Text { text: "Pops up UniFi Protect cameras when something happens. Talks only to your console and, for updates, to git.szehner.com. No cloud, no telemetry."; wrap: word-wrap; color: Look.text-dim; }
+                            }
+                        }
+                    }
+                    Rectangle { height: 6px; }
+                    SettingCard {
+                        icon: "\u{EDE1}";
+                        title: "Export settings";
+                        description: "Move settings to another PC. The API key and password are not exported.";
+                        control-width: 120px;
+                        Button { text: "Export"; clicked => { root.export-settings(); } }
+                    }
+                    SettingCard {
+                        icon: "\u{E8B5}";
+                        title: "Import settings";
+                        description: "Your saved API key and password are kept";
+                        control-width: 120px;
+                        Button { text: "Import"; clicked => { root.import-settings(); } }
+                    }
+                    SettingCard {
+                        icon: "\u{E9F9}";
+                        title: "Logs";
+                        description: "Useful when something does not work. They never contain your key or password.";
+                        control-width: 120px;
+                        Button { text: "Open folder"; clicked => { root.open-log-folder(); } }
+                    }
+                    Text { text: root.about-status; wrap: word-wrap; color: Look.text; }
+                }
             }
         }
     }
@@ -417,48 +903,86 @@ export component SettingsWindow inherits Window {
 
 export component HistoryWindow inherits Window {
     title: "Porchlight - Alert history";
-    preferred-width: 640px;
-    preferred-height: 560px;
+    preferred-width: 720px;
+    preferred-height: 640px;
+    min-width: 520px;
+    min-height: 380px;
+    background: Look.page;
     icon: @image-url("../assets/icon-64.png");
+    public function set-scheme(dark: bool) { Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light; }
     in property <[HistoryRow]> rows;
-    callback open-camera(int);
+    in property <[string]> camera-filters;
+    in-out property <int> camera-filter: 0;
+    in-out property <int> kind-filter: 0;
+    in property <int> total;
+    callback open-camera(string);
+    callback filter-changed();
     callback clear();
 
     VerticalLayout {
-        padding: 12px;
-        spacing: 8px;
+        padding: 20px;
+        padding-top: 14px;
+        spacing: 10px;
         HorizontalLayout {
-            Text { text: "Last 200 alerts. Click one to watch that camera live."; vertical-alignment: center; color: Palette.foreground; }
+            spacing: 10px;
+            Text { text: "Alert history"; font-size: 24px; font-weight: 600; color: Look.text; vertical-alignment: center; }
             Rectangle {}
-            Button { text: "Clear"; clicked => { root.clear(); } }
+            VerticalLayout { alignment: center; Button { text: "Clear"; enabled: root.total > 0; clicked => { root.clear(); } } }
         }
-        if root.rows.length == 0: Text { text: "No alerts yet."; color: Palette.foreground.transparentize(0.4); }
+        HorizontalLayout {
+            spacing: 10px;
+            ComboBox { model: root.camera-filters; current-index <=> root.camera-filter; selected => { root.filter-changed(); } }
+            ComboBox { model: ["All alerts", "People", "Vehicles", "Animals", "Packages", "Doorbell", "Motion", "Sounds and alarms"]; current-index <=> root.kind-filter; selected => { root.filter-changed(); } }
+            Rectangle {}
+            Text { text: root.rows.length == root.total ? (root.total == 1 ? "1 alert" : root.total + " alerts") : root.rows.length + " of " + root.total; color: Look.text-dim; vertical-alignment: center; }
+        }
+        if root.rows.length == 0: Card {
+            height: 120px;
+            VerticalLayout {
+                alignment: center;
+                spacing: 6px;
+                Icon { text: "\u{E81C}"; font-size: 28px; color: Look.text-faint; }
+                Text { text: root.total == 0 ? "No alerts yet. They appear here as they happen." : "No alerts match."; color: Look.text-dim; horizontal-alignment: center; }
+            }
+        }
         ListView {
-            for r[i] in root.rows: Rectangle {
-                height: 64px;
-                border-radius: 6px;
-                background: hta.has-hover ? Palette.control-background : transparent;
-                hta := TouchArea { clicked => { root.open-camera(i); } }
-                HorizontalLayout {
-                    padding: 6px;
-                    spacing: 10px;
-                    Rectangle {
-                        width: 92px;
-                        background: #20252c;
-                        border-radius: 4px;
-                        clip: true;
-                        if r.has-thumb: Image { source: r.thumb; width: parent.width; height: parent.height; image-fit: cover; }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Text { text: r.camera; font-weight: 600; color: Palette.foreground; }
-                        Text { text: r.types; color: Palette.foreground.transparentize(0.3); overflow: elide; }
-                    }
-                    Rectangle {}
-                    VerticalLayout {
-                        alignment: center;
-                        Text { text: r.time; horizontal-alignment: right; color: Palette.foreground; }
-                        Text { text: r.outcome; horizontal-alignment: right; font-size: 12px; color: Palette.foreground.transparentize(0.35); }
+            for r[i] in root.rows: VerticalLayout {
+                padding-top: r.first-of-day ? 10px : 0px;
+                padding-bottom: 4px;
+                spacing: 4px;
+                if r.first-of-day: Text { text: r.day; font-weight: 600; color: Look.text; font-size: 13px; }
+                Rectangle {
+                    height: 76px;
+                    border-radius: 6px;
+                    background: hta.has-hover ? Look.card-hover : Look.card;
+                    border-width: 1px;
+                    border-color: Look.card-border;
+                    hta := TouchArea { clicked => { root.open-camera(r.camera-id); } mouse-cursor: pointer; }
+                    HorizontalLayout {
+                        padding: 8px;
+                        padding-right: 16px;
+                        spacing: 14px;
+                        Rectangle {
+                            width: 104px;
+                            background: Look.dark ? #3a3a3a : #e3e3e3;
+                            border-radius: 4px;
+                            clip: true;
+                            if r.has-thumb: Image { source: r.thumb; width: parent.width; height: parent.height; image-fit: cover; }
+                            if !r.has-thumb: Icon { text: "\u{E722}"; color: Look.text-faint; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: r.camera; font-weight: 600; color: Look.text; font-size: 14px; }
+                            Text { text: r.types; color: Look.text-dim; overflow: elide; }
+                        }
+                        Rectangle {}
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: r.time; horizontal-alignment: right; color: Look.text; }
+                            Text { text: r.outcome; horizontal-alignment: right; font-size: 12px; color: Look.text-faint; }
+                        }
                     }
                 }
             }

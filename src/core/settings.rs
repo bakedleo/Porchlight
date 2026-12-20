@@ -182,6 +182,36 @@ pub struct Updates {
     pub bad_versions: Vec<String>,
 }
 
+/// Quiet hours: alerts are only written to the history, without popups or sounds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Quiet {
+    pub enabled: bool,
+    /// Schedule text, as in rules (e.g. "daily 23:00-07:00").
+    pub schedule: String,
+    /// Doorbell rings still ring during quiet hours.
+    pub doorbell_rings: bool,
+}
+
+impl Default for Quiet {
+    fn default() -> Self {
+        Quiet { enabled: false, schedule: "daily 23:00-07:00".into(), doorbell_rings: true }
+    }
+}
+
+impl Quiet {
+    /// True when quiet hours are on and `weekday` (0 = Monday) / `minute` falls inside them.
+    pub fn active(&self, weekday: u8, minute: u16) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        match crate::core::rules::parse_schedule(&self.schedule) {
+            Ok(w) if !w.is_empty() => w.iter().any(|w| w.contains(weekday, minute)),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -193,6 +223,9 @@ pub struct Settings {
     pub doorbell: Doorbell,
     pub hotkeys: Hotkeys,
     pub updates: Updates,
+    pub quiet: Quiet,
+    /// Folder for snapshots; empty = Pictures\Porchlight.
+    pub snapshot_dir: String,
 }
 
 impl Default for Settings {
@@ -206,6 +239,8 @@ impl Default for Settings {
             doorbell: Doorbell::default(),
             hotkeys: Hotkeys::default(),
             updates: Updates::default(),
+            quiet: Quiet::default(),
+            snapshot_dir: String::new(),
         }
     }
 }
@@ -276,5 +311,26 @@ mod tests {
         s.wall.layouts.push(Layout { name: "Night".into(), windows: vec![WallWindow { camera: "cam".into(), x: 1, y: 2, w: 3, h: 4, hd: true, on_top: false }] });
         let back = Settings::from_json(&s.to_json()).unwrap();
         assert_eq!(back, s);
+    }
+}
+
+#[cfg(test)]
+mod quiet_tests {
+    use super::*;
+
+    #[test]
+    fn quiet_hours_overnight() {
+        let mut q = Quiet { enabled: true, schedule: "daily 23:00-07:00".into(), doorbell_rings: true };
+        assert!(q.active(0, 23 * 60 + 30));
+        assert!(q.active(1, 6 * 60));
+        assert!(!q.active(1, 12 * 60));
+        q.enabled = false;
+        assert!(!q.active(0, 23 * 60 + 30));
+        q.enabled = true;
+        q.schedule = "nonsense".into();
+        assert!(!q.active(0, 0));
+        // old settings files without the field get the default (off)
+        let s = Settings::from_json("{\"version\":1}").unwrap();
+        assert!(!s.quiet.enabled);
     }
 }

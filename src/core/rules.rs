@@ -281,7 +281,7 @@ pub fn parse_schedule(text: &str) -> Result<Vec<ScheduleWindow>, String> {
         let (days, times) = match w.rsplit_once(' ') {
             Some((d, tm)) if tm.contains(':') => (d, tm),
             _ if w.contains(':') => ("daily", w),
-            _ => ("daily", "00:00-00:00"),
+            _ => (w, "00:00-00:00"),
         };
         let days = if days.contains(':') { return Err(format!("cannot read \"{w}\"")) } else { days };
         let mask = parse_days(days).ok_or_else(|| format!("unknown days in \"{w}\""))?;
