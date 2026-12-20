@@ -567,7 +567,7 @@ impl App {
                 let Some(w) = &self.settings_win else { return };
                 let name = w.get_new_layout_name().trim().to_string();
                 if self.settings.wall.current.is_empty() {
-                    sys::message_box("The camera wall is empty. Open cameras on the wall first (tray menu > Camera wall).");
+                    sys::message_box("No camera windows are open. Click cameras in the tray panel (left-click the tray icon) first.");
                     return;
                 }
                 let name = if name.is_empty() { format!("Layout {}", self.settings.wall.layouts.len() + 1) } else { name };

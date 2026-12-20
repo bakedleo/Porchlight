@@ -567,7 +567,7 @@ fn set_corners(hwnd: HWND, round: bool) {
 }
 
 /// Creates the window (hidden) with its video. Call `show` after positioning.
-pub fn create(view: View, r: Rect, topmost: bool, activate: bool) -> ViewRc {
+pub fn create(view: View, r: Rect, topmost: bool, _activate: bool) -> ViewRc {
     // `activate`: show it focused (wall windows the user opened); alerts appear without focus
     register();
     let kind = view.kind;

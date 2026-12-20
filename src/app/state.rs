@@ -1157,10 +1157,12 @@ impl App {
                 let tw = (440.0 * scale) as i32;
                 (tw, tw * 9 / 16)
             };
-            let existing: Vec<Rect> = self.wall_views.values().filter_map(|id| self.views.get(id)).filter_map(|v| v.try_borrow().ok().map(|v| v.rect())).collect();
-            // fill from the top-left so the wall does not sit where popups open
-            let flipped = Rect::new(mon.work.x, mon.work.y, mon.work.w, mon.work.h);
-            let p = place(flipped, &existing, tw, th, 6);
+            // fill from the top-left so the wall does not sit where popups open: place() fills
+            // from the bottom-right, so mirror the screen, place, and mirror back
+            let wk = mon.work;
+            let mirror = |r: Rect| Rect::new(wk.x + (wk.right() - r.right()), wk.y + (wk.bottom() - r.bottom()), r.w, r.h);
+            let existing: Vec<Rect> = self.wall_views.values().filter_map(|id| self.views.get(id)).filter_map(|v| v.try_borrow().ok().map(|v| mirror(v.rect()))).collect();
+            let p = place(wk, &existing, tw, th, 6);
             Rect::new(mon.work.x + (mon.work.right() - p.right()), mon.work.y + (mon.work.bottom() - p.bottom()), p.w, p.h)
         };
         let (id, rc) = self.new_view(Kind::Wall, &w.camera, r, w.on_top, true, w.hd);
@@ -1193,7 +1195,7 @@ impl App {
                 self.settings.wall.current = l.windows.clone();
                 return self.show_wall_list(l.windows.clone());
             }
-            tray::notify("Camera wall is empty", "Pick cameras under Camera wall in the tray menu.");
+            tray::notify("Camera wall is empty", "Click cameras in the tray panel (left-click the tray icon) to open them.");
             return;
         }
         self.show_wall_list(list);
@@ -1555,10 +1557,11 @@ impl App {
                         format!("{what} {}", ago(now - e.when_ms))
                     }
                     _ => {
-                        if c.model.is_empty() {
+                        let m = c.model.trim_start_matches("UVC ").trim();
+                        if m.is_empty() {
                             "Camera".to_string()
                         } else {
-                            c.model.clone()
+                            m.to_string()
                         }
                     }
                 };
