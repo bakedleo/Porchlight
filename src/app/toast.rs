@@ -4,35 +4,33 @@
 use crate::app::ui_queue::{post, Cmd};
 use std::cell::RefCell;
 use std::path::Path;
-use windows::core::{HSTRING, PCWSTR};
+use windows::core::HSTRING;
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::Foundation::TypedEventHandler;
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
-
-pub const AUMID: &str = "Szehner.Porchlight";
 
 thread_local! {
     // keeps the click handlers of recent toasts alive
     static RECENT: RefCell<Vec<ToastNotification>> = const { RefCell::new(Vec::new()) };
 }
 
-static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static APP_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-/// Windows shows toasts from a desktop app only when a Start menu shortcut carries the app's
-/// ID; the installer makes one. With it, adopt the ID and use toasts with pictures; without
-/// it (portable zip), keep the plain tray balloons.
+/// Windows shows toasts from a desktop app only under an ID that a Start menu shortcut stands
+/// for. The installer's shortcut points at the installed exe, and Windows then knows the app
+/// by that exe's path. So: installed copy with its shortcut -> toasts with pictures under that
+/// ID; anything else (portable zip, dev build) -> the plain tray balloon.
 pub fn register() {
-    use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
-    let Some(appdata) = std::env::var_os("APPDATA") else { return };
+    let (Some(appdata), Some(local)) = (std::env::var_os("APPDATA"), std::env::var_os("LOCALAPPDATA")) else { return };
     let lnk = std::path::PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs\Porchlight.lnk");
-    if !lnk.exists() {
-        log::info!("no Start menu shortcut: notifications use the tray balloon");
+    let installed = std::path::PathBuf::from(local).join(r"Programs\Porchlight\porchlight.exe");
+    let exe = std::env::current_exe().unwrap_or_default();
+    let same = exe.to_string_lossy().eq_ignore_ascii_case(&installed.to_string_lossy());
+    if !lnk.exists() || !same {
+        log::info!("not the installed copy with its Start menu shortcut: notifications use the tray balloon");
         return;
     }
-    let id: Vec<u16> = AUMID.encode_utf16().chain(std::iter::once(0)).collect();
-    if unsafe { SetCurrentProcessExplicitAppUserModelID(PCWSTR(id.as_ptr())) }.is_ok() {
-        ENABLED.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
+    let _ = APP_ID.set(installed.display().to_string());
 }
 
 fn esc(s: &str) -> String {
@@ -41,9 +39,9 @@ fn esc(s: &str) -> String {
 
 /// Shows a toast; `camera` is opened live when it is clicked. Err = use the balloon instead.
 pub fn show(title: &str, body: &str, image: Option<&Path>, camera: &str) -> windows::core::Result<()> {
-    if !ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+    let Some(app_id) = APP_ID.get() else {
         return Err(windows::core::Error::from_hresult(windows::core::HRESULT(0x80004001u32 as i32)));
-    }
+    };
     let img = image
         .map(|p| format!(r#"<image placement="hero" src="{}"/>"#, esc(&format!("file:///{}", p.display().to_string().replace('\\', "/")))))
         .unwrap_or_default();
@@ -61,7 +59,7 @@ pub fn show(title: &str, body: &str, image: Option<&Path>, camera: &str) -> wind
         post(Cmd::OpenLive(cam.clone()));
         Ok(())
     }))?;
-    let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID))?;
+    let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id.as_str()))?;
     // Windows takes toasts from an app it does not know (or that the user turned off) and
     // never shows them: only use toasts when they are enabled for us
     let setting = notifier.Setting()?;
