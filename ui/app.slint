@@ -503,6 +503,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
                 if root.rule-index >= 0: rsv := ScrollView {
+                    viewport-width: self.visible-width;
                     VerticalLayout {
                         width: rsv.visible-width - 8px;
                         spacing: 6px;

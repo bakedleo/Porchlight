@@ -6,6 +6,13 @@ own a little after things go quiet. A doorbell ring becomes a call you can answe
 
 It follows the Windows 11 look and your light or dark theme, and talks only to your console.
 
+<p>
+  <img src="docs/flyout.png" alt="The tray panel: every camera with a recent picture" width="300">
+  <img src="docs/settings.png" alt="Settings: alert rules" width="520">
+</p>
+
+<sub>Pictures from demo mode (<code>--demo</code>), which uses test cameras.</sub>
+
 - **Tray flyout**: left-click the tray icon for a panel with every camera and a recent picture
   of each. Click cameras to open or close their windows; the panel stays open, so you can
   open several in a row. *All cameras* opens the viewer. Snooze, history and settings are one
@@ -16,8 +23,9 @@ It follows the Windows 11 look and your light or dark theme, and talks only to y
     drag to look around, double-click for full screen, right-click for everything else.
   - Buttons: snapshot, sound, HD, pin (popups) or keep on top (camera windows), full screen,
     open in Protect, close.
-  - Keys: S snapshot, M sound, F full screen, H HD, P/T pin or keep on top, + / - / 0 zoom,
-    Esc, Ctrl+W close.
+  - Keys: S snapshot, M sound, Up / Down volume, F full screen, H HD, P/T pin or keep on
+    top, + / - / 0 zoom, Esc, Ctrl+W close.
+  - Each camera remembers its own volume.
   - Snapshots are saved as JPEG (Pictures\Porchlight by default) and copied to the clipboard.
 - **Popups**: borderless, on top, low-latency live video (libmpv, hardware decoding).
   - Up to five stack up from the bottom-right corner of the monitor you pick, never
@@ -28,11 +36,13 @@ It follows the Windows 11 look and your light or dark theme, and talks only to y
     keys.
 - **All cameras**: one borderless window filled edge to edge with every camera, doorbells in
   a portrait column. Alerting cameras get an orange frame. Click a camera (or press 1-9) to
-  enlarge it, arrows to step through, C to cycle every 10 seconds, F for full screen. Each
-  camera has its own snapshot, sound and pop-out buttons.
+  enlarge it, Left / Right to step through, Up / Down for its volume, C to cycle every 10
+  seconds, F for full screen. Each camera has its own snapshot, sound and pop-out buttons.
 - **Alert rules**: checked in order, and the first match decides.
   - A rule picks cameras and alert types, then an action: popup, doorbell call, Windows
-    notification, or ignore.
+    notification, or ignore. Notifications show a fresh picture of the camera; click one
+    to watch it live (installed copy only: Windows ties notifications to its Start menu
+    shortcut; the portable zip uses a plain tray notification).
   - Each rule also sets how long the popup stays, a maximum, a schedule, a cooldown,
     substream or HD, and whether it starts with sound.
   - The defaults are: doorbell ring → call; person, vehicle or animal → popup.
@@ -53,7 +63,9 @@ It follows the Windows 11 look and your light or dark theme, and talks only to y
   option to start with Windows.
 - **Secure by default**: the console certificate is pinned the first time Porchlight connects
   (trust on first use). The API key is stored encrypted for your Windows account (DPAPI).
-- **Signed auto-updates** from this repository's releases (details below).
+- **Signed auto-updates** from this repository's releases (details below). Settings shows
+  what is new before you update.
+- **First run**: Settings opens on a welcome card with the three setup steps.
 
 ## Setup
 
@@ -85,6 +97,8 @@ It follows the Windows 11 look and your light or dark theme, and talks only to y
      behind a web proxy such as Cloudflare works for alerts, but video still needs the LAN or
      VPN address to be reachable.
    - Press *Save and connect*. The tray icon's dot turns green when Porchlight is connected.
+   - Windows 11 may tuck the tray icon away: open the ^ arrow next to the clock and drag the
+     Porchlight icon onto the taskbar so it is always one click away.
    - On the first connection Porchlight remembers the console's certificate. If the
      certificate ever changes, Porchlight refuses to connect until you press *Forget
      certificates*. That only happens after a console reset or a certificate replacement.
