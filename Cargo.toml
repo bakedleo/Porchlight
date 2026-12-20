@@ -1,0 +1,77 @@
+[package]
+name = "porchlight"
+version = "1.0.0-m1"
+edition = "2021"
+description = "Windows tray app that pops up UniFi Protect cameras on alerts"
+license = "MIT"
+build = "build.rs"
+
+[lib]
+name = "porchlight"
+path = "src/lib.rs"
+
+[[bin]]
+name = "porchlight"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+semver = "1"
+minisign-verify = "0.2"
+flate2 = "1"
+log = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "__rustls-tls"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "cookies", "rustls-tls-manual-roots", "stream"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+webpki-roots = "0.26"
+libloading = "0.8"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+slint = { version = "1.8", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility"] }
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dwm",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_Controls",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_System_Registry",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Media_Audio",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_Multimedia",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_Storage_FileSystem",
+] }
+
+[build-dependencies]
+slint-build = "1.8"
+embed-resource = "2"
+flate2 = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "unwind"

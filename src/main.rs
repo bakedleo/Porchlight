@@ -1,0 +1,138 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+//! Porchlight: UniFi Protect alerts as camera popups on Windows.
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("Porchlight runs on Windows only.");
+}
+
+#[cfg(windows)]
+slint::include_modules!();
+
+#[cfg(windows)]
+mod app {
+    pub mod audio;
+    pub mod camview;
+    pub mod client;
+    pub mod demo;
+    pub mod gdi;
+    pub mod mpv;
+    pub mod state;
+    pub mod sys;
+    pub mod tls;
+    pub mod tray;
+    pub mod ui;
+    pub mod ui_queue;
+    pub mod updater;
+    pub mod viewer;
+}
+
+#[cfg(windows)]
+fn main() {
+    use app::state::{App, Args};
+    use app::ui_queue::{push, set_handler, Cmd};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, LPARAM, WPARAM};
+    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
+
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    app::sys::init_logging();
+
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let mut args = Args { demo: false, after_update: None, reopen_wall: false, reopen_viewer: false };
+    let mut i = 0;
+    let mut open_settings = false;
+    let mut settings_page = 0u32;
+    while i < argv.len() {
+        match argv[i].as_str() {
+            "--demo" => args.demo = true,
+            "--reopen-wall" => args.reopen_wall = true,
+            "--reopen-viewer" => args.reopen_viewer = true,
+            "--after-update" => {
+                args.after_update = argv.get(i + 1).and_then(|p| p.parse().ok());
+                i += 1;
+            }
+            "--autostart" => {}
+            "--settings" => {
+                open_settings = true;
+                if let Some(n) = argv.get(i + 1).and_then(|p| p.parse::<u32>().ok()) {
+                    settings_page = n;
+                    i += 1;
+                }
+            }
+            other => log::warn!("unknown argument {other}"),
+        }
+        i += 1;
+    }
+    log::info!("Porchlight {} starting (demo={}, after_update={:?})", porchlight::VERSION, args.demo, args.after_update);
+
+    // One Porchlight per user session. A second start opens Settings in the first one.
+    // The demo runs beside a real instance; an update hand-over shares the mutex with the old process.
+    if !args.demo {
+        unsafe {
+            let name = app::sys::wide("Local\\PorchlightSingleInstance");
+            let _m = CreateMutexW(None, false, PCWSTR(name.as_ptr()));
+            if GetLastError() == ERROR_ALREADY_EXISTS && args.after_update.is_none() {
+                let cls = app::sys::wide("PorchlightTray");
+                if let Ok(h) = FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR::null()) {
+                    let _ = PostMessageW(h, app::tray::WM_SHOW_SETTINGS, WPARAM(0), LPARAM(0));
+                }
+                log::info!("already running; asked it to open Settings");
+                return;
+            }
+            std::mem::forget(_m);
+        }
+        app::updater::cleanup_old();
+    }
+
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .thread_name("porchlight-net")
+            .build()
+            .expect("tokio runtime"),
+    );
+
+
+    app::tray::create();
+    let first_run = !app::sys::config_dir().join("settings.json").exists();
+    let demo = args.demo;
+    let state = Rc::new(RefCell::new(App::new(rt.clone(), args)));
+    {
+        let st = state.clone();
+        set_handler(Box::new(move |c| {
+            if let Ok(mut a) = st.try_borrow_mut() {
+                a.handle(c);
+            } else {
+                // a nested message loop (menu, dialog) while handling: try again shortly
+                slint::Timer::single_shot(std::time::Duration::from_millis(15), move || push(c));
+            }
+        }));
+    }
+    let tick = slint::Timer::default();
+    tick.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(250), || push(Cmd::Tick));
+    if (first_run && !demo) || open_settings {
+        slint::Timer::single_shot(std::time::Duration::from_millis(300), move || push(Cmd::Menu(if settings_page > 0 { 500 + settings_page } else { 22 })));
+    }
+    if demo {
+        slint::Timer::single_shot(std::time::Duration::from_millis(500), || app::tray::notify("Porchlight demo", "Test cameras and a scripted run of alerts. Nothing is sent anywhere."));
+    }
+
+    if let Err(e) = slint::run_event_loop_until_quit() {
+        log::error!("event loop: {e}");
+    }
+    state.borrow_mut().shutdown();
+    log::info!("Porchlight stopped");
+    drop(state);
+    if let Ok(rt) = Arc::try_unwrap(rt) {
+        rt.shutdown_timeout(std::time::Duration::from_millis(500));
+    }
+}

@@ -1,0 +1,65 @@
+# Builds, signs and publishes a Porchlight release on git.szehner.com.
+#   tools/release.ps1 -Notes notes.md              version from Cargo.toml; "-mN" versions go out as pre-releases
+#   tools/release.ps1 -Notes notes.md -DryRun      build, zip and sign only (dist\)
+# Needs: the release key (tools/release-key.ps1 -New, once), libmpv-2.dll in ..\porchlight-deps\mpv,
+# and the Forgejo token in ~/.ssh/forgejo_claude.token (never printed).
+param([Parameter(Mandatory)] [string]$Notes, [switch]$DryRun, [string]$MpvDir)
+$ErrorActionPreference = "Stop"
+$repo = Resolve-Path (Join-Path $PSScriptRoot "..")
+Set-Location $repo
+if (-not $MpvDir) { $MpvDir = Join-Path $repo "..\porchlight-deps\mpv" }
+
+$version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+$tag = "v$version"
+$pre = $version.Contains("-")
+Write-Host "Porchlight $version ($(if ($pre) { 'pre-release' } else { 'release' }))"
+
+if (-not $DryRun) {
+    if (git status --porcelain) { throw "commit first: the working tree has changes" }
+    $head = (git rev-parse HEAD).Trim()
+    $remote = (git ls-remote origin refs/heads/main) -split "\s+" | Select-Object -First 1
+    if ($remote -ne $head) { throw "push main first (origin/main is $remote, HEAD is $head)" }
+}
+
+cargo test --lib --quiet
+if ($LASTEXITCODE) { throw "tests failed" }
+cargo build --release
+if ($LASTEXITCODE) { throw "build failed" }
+
+$dist = Join-Path $repo "dist"
+$stage = Join-Path $dist "stage"
+if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
+New-Item -ItemType Directory -Force $stage | Out-Null
+Copy-Item target\release\porchlight.exe $stage
+Copy-Item (Join-Path $MpvDir "libmpv-2.dll") $stage
+Copy-Item README.md, LICENSE $stage
+$zipName = "porchlight-windows-x64.zip"
+$zip = Join-Path $dist $zipName
+Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -CompressionLevel Optimal
+$hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+Set-Content -Path "$zip.sha256" -Value "$hash  $zipName" -NoNewline -Encoding ascii
+& (Join-Path $PSScriptRoot "release-key.ps1") -Sign $zip -Version $version
+if (-not (Test-Path "$zip.minisig")) { throw "signing failed" }
+Write-Host "dist ready: $zipName  sha256 $hash"
+if ($DryRun) { return }
+
+$token = (Get-Content (Join-Path $HOME ".ssh\forgejo_claude.token") -Raw).Trim()
+$api = "https://git.szehner.com/api/v1/repos/claude/porchlight"
+$headers = @{ Authorization = "token $token" }
+$body = @{
+    tag_name         = $tag
+    target_commitish = "main"
+    name             = "Porchlight $version"
+    body             = (Get-Content $Notes -Raw)
+    prerelease       = $pre
+    draft            = $false
+} | ConvertTo-Json
+$rel = Invoke-RestMethod -Method Post -Uri "$api/releases" -Headers $headers -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($body))
+foreach ($f in @($zip, "$zip.sha256", "$zip.minisig")) {
+    $name = Split-Path $f -Leaf
+    $form = @{ attachment = Get-Item $f }
+    Invoke-RestMethod -Method Post -Uri "$api/releases/$($rel.id)/assets?name=$name" -Headers $headers -Form $form | Out-Null
+    Write-Host "uploaded $name"
+}
+$token = $null
+Write-Host "published: https://git.szehner.com/claude/porchlight/releases/tag/$tag"

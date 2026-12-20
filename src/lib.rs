@@ -1,0 +1,18 @@
+//! Porchlight core: everything that does not touch Windows, so it can be unit-tested anywhere.
+
+pub mod core {
+    pub mod events;
+    pub mod icon;
+    pub mod lifecycle;
+    pub mod misc;
+    pub mod model;
+    pub mod placement;
+    pub mod protect;
+    pub mod rules;
+    pub mod settings;
+    pub mod update;
+}
+
+pub use crate::core::*;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

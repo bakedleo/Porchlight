@@ -1,0 +1,702 @@
+//! Glue between the Slint Settings / History windows and the app.
+//! Callbacks only queue a `UiAct`; the handler reads the window's properties.
+
+use crate::app::audio;
+use crate::app::client::ConnStatus;
+use crate::app::state::{conn_config, App};
+use crate::app::sys;
+use crate::app::ui_queue::{push, Cmd};
+use crate::{Check, HistoryRow, HistoryWindow, LayoutRow, RuleRow, SettingsWindow};
+use porchlight::core::model::AlertType;
+use porchlight::core::rules::{format_schedule, parse_schedule, Action, Rule, StreamQuality};
+use porchlight::core::settings::{AuthMode, Layout, TalkMode, UpdateChannel, UpdateMode};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+
+#[derive(Debug, Clone)]
+pub enum UiAct {
+    SaveConnection,
+    ForgetPins,
+    SelectRule(i32),
+    ToggleRuleCamera(i32),
+    ToggleRuleType(i32),
+    ApplyRule,
+    AddRule,
+    DeleteRule,
+    MoveRule(i32),
+    BrowseChime,
+    SavePopups,
+    ResetSizes,
+    SaveLayout,
+    RestoreLayout(i32),
+    DeleteLayout(i32),
+    SaveWallOptions,
+    BrowseRing,
+    PreviewRing,
+    TestMic,
+    SaveDoorbell,
+    SaveHotkeys,
+    SaveUpdates,
+    CheckUpdates,
+    InstallUpdate,
+    SetAutostart(bool),
+    Export,
+    Import,
+    OpenLogFolder,
+    SettingsClosed,
+    HistoryOpen(i32),
+    HistoryClear,
+}
+
+fn q(a: UiAct) {
+    push(Cmd::Ui(a));
+}
+
+fn s(x: &str) -> SharedString {
+    x.into()
+}
+
+fn strings(v: Vec<String>) -> ModelRc<SharedString> {
+    ModelRc::new(VecModel::from(v.into_iter().map(SharedString::from).collect::<Vec<_>>()))
+}
+
+/// Every alert type a rule can pick, in menu order.
+pub const RULE_TYPES: &[AlertType] = &[
+    AlertType::Person,
+    AlertType::Vehicle,
+    AlertType::Animal,
+    AlertType::Package,
+    AlertType::Face,
+    AlertType::LicensePlate,
+    AlertType::Motion,
+    AlertType::DoorbellRing,
+    AlertType::LineCrossing,
+    AlertType::Smoke,
+    AlertType::CoAlarm,
+    AlertType::Siren,
+    AlertType::BabyCry,
+    AlertType::Speech,
+    AlertType::Bark,
+    AlertType::CarHorn,
+    AlertType::GlassBreak,
+];
+
+fn rule_summary(r: &Rule, cams: &dyn Fn(&str) -> String) -> String {
+    let what = if r.types.is_empty() { "Any alert".to_string() } else { r.types.iter().map(|t| t.label()).collect::<Vec<_>>().join(", ") };
+    let on = if r.cameras.is_empty() { "all cameras".to_string() } else { r.cameras.iter().map(|c| cams(c)).collect::<Vec<_>>().join(", ") };
+    let act = match r.action {
+        Action::Popup => "popup",
+        Action::Call => "doorbell call",
+        Action::Toast => "notification",
+        Action::Ignore => "ignore",
+    };
+    let mut s = format!("{what} on {on} \u{2192} {act}");
+    if !r.schedule.is_empty() {
+        s.push_str(&format!(" ({})", format_schedule(&r.schedule)));
+    }
+    s
+}
+
+impl App {
+    pub fn open_settings(&mut self, page: i32) {
+        log::info!("open settings page {page}");
+        if self.settings_win.is_none() {
+            let w = match SettingsWindow::new() {
+                Ok(w) => w,
+                Err(e) => {
+                    log::error!("settings window: {e}");
+                    return;
+                }
+            };
+            wire_settings(&w);
+            self.settings_win = Some(w);
+            self.fill_settings();
+        } else {
+            self.fill_settings();
+        }
+        let w = self.settings_win.as_ref().unwrap();
+        w.set_page(page);
+        if let Err(e) = w.show() {
+            log::error!("cannot show window: {e}");
+        }
+        bring_to_front(w.window());
+    }
+
+    fn fill_settings(&mut self) {
+        let Some(w) = &self.settings_win else { return };
+        let st = &self.settings;
+        let c = &st.connection;
+        w.set_address1(s(c.addresses.first().map(|x| x.as_str()).unwrap_or("")));
+        w.set_address2(s(c.addresses.get(1).map(|x| x.as_str()).unwrap_or("")));
+        w.set_auth_mode(if c.auth == AuthMode::Password { 1 } else { 0 });
+        w.set_api_key(s(""));
+        w.set_api_key_saved(!c.api_key_enc.is_empty());
+        w.set_username(s(&c.username));
+        w.set_password(s(""));
+        w.set_password_saved(!c.password_enc.is_empty());
+        // popups
+        let mons = sys::monitors();
+        let mut names = vec!["Primary monitor".to_string()];
+        let mut idx = 0;
+        for (i, m) in mons.iter().enumerate() {
+            names.push(format!("{} - {}x{}{}", i + 1, m.full.w, m.full.h, if m.primary { " (primary)" } else { "" }));
+            if m.device == st.popups.monitor {
+                idx = i as i32 + 1;
+            }
+        }
+        w.set_monitors(strings(names));
+        w.set_monitor_index(idx);
+        w.set_popup_width(st.popups.default_width);
+        w.set_popup_chime(st.popups.chime);
+        w.set_flash_wall(st.popups.flash_wall_instead);
+        // wall
+        w.set_wall_at_start(st.wall.open_at_start);
+        // doorbell
+        let db = &st.doorbell;
+        w.set_ring_sound(s(&db.ring_sound));
+        w.set_ring_volume(db.ring_volume as i32);
+        w.set_ring_repeat(db.repeat_until_answered);
+        w.set_ring_timeout(db.ring_timeout_s as i32);
+        w.set_talk_mode(if db.talk_mode == TalkMode::PushToTalk { 1 } else { 0 });
+        w.set_close_on_hangup(db.close_on_hang_up);
+        w.set_bring_to_front(db.bring_to_front);
+        // hotkeys
+        let hk = &st.hotkeys;
+        w.set_hk_all(s(&hk.all_cameras));
+        w.set_hk_wall(s(&hk.wall));
+        w.set_hk_dismiss(s(&hk.dismiss));
+        w.set_hk_snooze(s(&hk.snooze));
+        w.set_hk_answer(s(&hk.answer));
+        // updates
+        w.set_update_mode(match st.updates.mode {
+            UpdateMode::Automatic => 0,
+            UpdateMode::Notify => 1,
+            UpdateMode::Off => 2,
+        });
+        w.set_update_channel(if st.updates.channel == UpdateChannel::PreRelease { 1 } else { 0 });
+        w.set_version(s(porchlight::VERSION));
+        w.set_autostart(sys::autostart_enabled());
+        self.fill_devices();
+        self.fill_rules(-1);
+        self.fill_layouts();
+        self.refresh_settings_status();
+        self.refresh_update_ui();
+    }
+
+    fn fill_devices(&mut self) {
+        let Some(w) = &self.settings_win else { return };
+        self.mic_devices = audio::devices(true);
+        self.speaker_devices = audio::devices(false);
+        let db = &self.settings.doorbell;
+        let pick = |list: &[audio::Device], id: &str| list.iter().position(|d| d.id == id).map(|i| i as i32 + 1).unwrap_or(0);
+        let mut mics = vec!["Default microphone".to_string()];
+        mics.extend(self.mic_devices.iter().map(|d| d.name.clone()));
+        let mut spk = vec!["Default speakers".to_string()];
+        spk.extend(self.speaker_devices.iter().map(|d| d.name.clone()));
+        w.set_mic_devices(strings(mics));
+        w.set_speaker_devices(strings(spk));
+        w.set_mic_index(pick(&self.mic_devices, &db.mic_device));
+        w.set_speaker_index(pick(&self.speaker_devices, &db.speaker_device));
+    }
+
+    fn fill_layouts(&self) {
+        let Some(w) = &self.settings_win else { return };
+        let rows: Vec<LayoutRow> = self.settings.wall.layouts.iter().map(|l| LayoutRow { name: s(&l.name), count: l.windows.len() as i32 }).collect();
+        w.set_layouts(ModelRc::new(VecModel::from(rows)));
+    }
+
+    fn fill_rules(&mut self, select: i32) {
+        let names: std::collections::HashMap<String, String> = self.cameras.iter().map(|c| (c.id.clone(), c.name.clone())).collect();
+        let cam_name = |id: &str| names.get(id).cloned().unwrap_or_else(|| "(removed camera)".into());
+        let Some(w) = &self.settings_win else { return };
+        let rows: Vec<RuleRow> = self.settings.rules.iter().map(|r| RuleRow { name: s(&r.name), enabled: r.enabled, summary: s(&rule_summary(r, &cam_name)) }).collect();
+        w.set_rules(ModelRc::new(VecModel::from(rows)));
+        let i = if select >= 0 && (select as usize) < self.settings.rules.len() { select } else if self.settings.rules.is_empty() { -1 } else { 0 };
+        w.set_rule_index(i);
+        if i < 0 {
+            return;
+        }
+        let r = self.settings.rules[i as usize].clone();
+        w.set_r_name(s(&r.name));
+        w.set_r_enabled(r.enabled);
+        w.set_r_all_cameras(r.cameras.is_empty());
+        let mut cams: Vec<(String, String, bool)> = self.cameras.iter().map(|c| (c.id.clone(), c.name.clone(), r.cameras.contains(&c.id))).collect();
+        for id in &r.cameras {
+            if !cams.iter().any(|c| &c.0 == id) {
+                cams.push((id.clone(), "(removed camera)".into(), true));
+            }
+        }
+        cams.sort_by_key(|c| c.1.to_lowercase());
+        self.rule_cams = cams;
+        self.rule_types = RULE_TYPES.iter().map(|t| (*t, r.types.contains(t))).collect();
+        self.push_rule_checks();
+        let w = self.settings_win.as_ref().unwrap();
+        w.set_r_action(match r.action {
+            Action::Popup => 0,
+            Action::Call => 1,
+            Action::Toast => 2,
+            Action::Ignore => 3,
+        });
+        w.set_r_linger(r.linger_s as i32);
+        w.set_r_max(r.max_s as i32);
+        w.set_r_cooldown(r.cooldown_s as i32);
+        w.set_r_stream(if r.stream == StreamQuality::High { 1 } else { 0 });
+        w.set_r_unmuted(r.start_unmuted);
+        w.set_r_chime(s(r.chime.as_deref().unwrap_or("")));
+        w.set_r_schedule(s(&format_schedule(&r.schedule)));
+        w.set_r_error(s(""));
+    }
+
+    fn push_rule_checks(&self) {
+        let Some(w) = &self.settings_win else { return };
+        let cams: Vec<Check> = self.rule_cams.iter().map(|(_, n, c)| Check { label: s(n), checked: *c }).collect();
+        let types: Vec<Check> = self.rule_types.iter().map(|(t, c)| Check { label: s(t.label()), checked: *c }).collect();
+        w.set_r_cameras(ModelRc::new(VecModel::from(cams)));
+        w.set_r_types(ModelRc::new(VecModel::from(types)));
+    }
+
+    /// Reads the rule editor into a Rule. Err = message for the user.
+    fn read_rule(&self) -> Result<Rule, String> {
+        let w = self.settings_win.as_ref().ok_or("no window")?;
+        let name = w.get_r_name().trim().to_string();
+        let schedule = parse_schedule(&w.get_r_schedule())?;
+        let types: Vec<AlertType> = self.rule_types.iter().filter(|(_, c)| *c).map(|(t, _)| *t).collect();
+        let cameras: Vec<String> = if w.get_r_all_cameras() { vec![] } else { self.rule_cams.iter().filter(|c| c.2).map(|c| c.0.clone()).collect() };
+        if !w.get_r_all_cameras() && cameras.is_empty() {
+            return Err("Pick at least one camera, or tick All cameras.".into());
+        }
+        let action = match w.get_r_action() {
+            1 => Action::Call,
+            2 => Action::Toast,
+            3 => Action::Ignore,
+            _ => Action::Popup,
+        };
+        let chime = w.get_r_chime().trim().to_string();
+        Ok(Rule {
+            name: if name.is_empty() { "Rule".into() } else { name },
+            enabled: w.get_r_enabled(),
+            cameras,
+            types,
+            action,
+            linger_s: w.get_r_linger().clamp(1, 600) as u32,
+            max_s: w.get_r_max().clamp(0, 3600) as u32,
+            schedule,
+            cooldown_s: w.get_r_cooldown().clamp(0, 3600) as u32,
+            stream: if w.get_r_stream() == 1 { StreamQuality::High } else { StreamQuality::Low },
+            start_unmuted: w.get_r_unmuted(),
+            chime: if chime.is_empty() { None } else { Some(chime) },
+        })
+    }
+
+    pub fn refresh_settings_status(&self) {
+        let Some(w) = &self.settings_win else { return };
+        let text = match &self.status {
+            ConnStatus::NotConfigured => "Not set up yet.".to_string(),
+            ConnStatus::Connecting { attempt } => {
+                if *attempt <= 1 {
+                    "Connecting...".to_string()
+                } else {
+                    format!("Reconnecting (attempt {attempt})...")
+                }
+            }
+            ConnStatus::Connected { address, api } => format!("Connected to {address} using the {api} API. {} cameras.", self.cameras.len()),
+            ConnStatus::Error(e) => format!("Not connected: {e}"),
+        };
+        w.set_conn_status(s(&text));
+        let fps: Vec<String> = self.settings.connection.pinned.iter().map(|(h, f)| format!("{h}: {}", crate::app::tls::pretty_fp(f))).collect();
+        w.set_fingerprints(s(&if fps.is_empty() { "No certificate pinned yet. The first one seen is trusted and remembered.".to_string() } else { fps.join("\n") }));
+        w.set_hk_status(s(&self.hotkey_status));
+    }
+
+    pub fn refresh_update_ui(&self) {
+        let Some(w) = &self.settings_win else { return };
+        let mut st = self.update.status.clone();
+        if st.is_empty() {
+            st = "Not checked yet.".into();
+        }
+        if self.update.checking {
+            st = "Checking...".into();
+        }
+        w.set_update_status(s(&st));
+        w.set_update_ready(self.update.ready.is_some() || self.update.available.is_some());
+    }
+
+    pub fn open_history(&mut self) {
+        if self.history_win.is_none() {
+            match HistoryWindow::new() {
+                Ok(w) => {
+                    w.on_open_camera(|i| q(UiAct::HistoryOpen(i)));
+                    w.on_clear(|| q(UiAct::HistoryClear));
+                    self.history_win = Some(w);
+                }
+                Err(e) => {
+                    log::error!("history window: {e}");
+                    return;
+                }
+            }
+        }
+        self.refresh_history();
+        let w = self.history_win.as_ref().unwrap();
+        if let Err(e) = w.show() {
+            log::error!("cannot show window: {e}");
+        }
+        bring_to_front(w.window());
+    }
+
+    pub fn refresh_history(&self) {
+        let Some(w) = &self.history_win else { return };
+        let rows: Vec<HistoryRow> = self
+            .history
+            .iter()
+            .map(|e| {
+                let img = e.thumbnail.as_ref().and_then(|p| slint::Image::load_from_path(std::path::Path::new(p)).ok());
+                HistoryRow {
+                    time: s(&e.when),
+                    camera: s(&e.camera_name),
+                    types: s(&e.types.iter().map(|t| t.label()).collect::<Vec<_>>().join(", ")),
+                    outcome: s(&e.outcome),
+                    has_thumb: img.is_some(),
+                    thumb: img.unwrap_or_default(),
+                }
+            })
+            .collect();
+        w.set_rows(ModelRc::new(VecModel::from(rows)));
+    }
+
+    pub fn on_ui(&mut self, a: UiAct) {
+        match a {
+            UiAct::SaveConnection => {
+                let Some(w) = &self.settings_win else { return };
+                let mut addrs = vec![];
+                for a in [w.get_address1(), w.get_address2()] {
+                    let a = a.trim().trim_start_matches("https://").trim_end_matches('/').to_string();
+                    if !a.is_empty() {
+                        addrs.push(a);
+                    }
+                }
+                let c = &mut self.settings.connection;
+                c.addresses = addrs;
+                c.auth = if w.get_auth_mode() == 1 { AuthMode::Password } else { AuthMode::ApiKey };
+                let key = w.get_api_key().trim().to_string();
+                if !key.is_empty() {
+                    c.api_key_enc = sys::protect(&key).unwrap_or_default();
+                }
+                c.username = w.get_username().trim().to_string();
+                let pw = w.get_password().to_string();
+                if !pw.is_empty() {
+                    c.password_enc = sys::protect(&pw).unwrap_or_default();
+                }
+                w.set_api_key(s(""));
+                w.set_password(s(""));
+                w.set_api_key_saved(!c.api_key_enc.is_empty());
+                w.set_password_saved(!c.password_enc.is_empty());
+                self.save();
+                if !self.args.demo {
+                    self.client.reconfigure(conn_config(&self.settings));
+                }
+                self.refresh_settings_status();
+            }
+            UiAct::ForgetPins => {
+                self.settings.connection.pinned.clear();
+                self.save();
+                if !self.args.demo {
+                    self.client.reconfigure(conn_config(&self.settings));
+                }
+                self.refresh_settings_status();
+            }
+            UiAct::SelectRule(i) => self.fill_rules(i),
+            UiAct::ToggleRuleCamera(i) => {
+                if let Some(c) = self.rule_cams.get_mut(i as usize) {
+                    c.2 = !c.2;
+                }
+                if let Some(w) = &self.settings_win {
+                    w.set_r_all_cameras(false);
+                }
+                self.push_rule_checks();
+            }
+            UiAct::ToggleRuleType(i) => {
+                if let Some(c) = self.rule_types.get_mut(i as usize) {
+                    c.1 = !c.1;
+                }
+                self.push_rule_checks();
+            }
+            UiAct::ApplyRule => {
+                let Some(i) = self.settings_win.as_ref().map(|w| w.get_rule_index()) else { return };
+                if i < 0 || i as usize >= self.settings.rules.len() {
+                    return;
+                }
+                match self.read_rule() {
+                    Ok(r) => {
+                        self.settings.rules[i as usize] = r;
+                        self.save();
+                        self.fill_rules(i);
+                        if let Some(w) = &self.settings_win {
+                            w.set_r_error(s("Saved."));
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(w) = &self.settings_win {
+                            w.set_r_error(s(&e));
+                        }
+                    }
+                }
+            }
+            UiAct::AddRule => {
+                self.settings.rules.insert(0, Rule::new("New rule", &[AlertType::Person], Action::Popup));
+                self.save();
+                self.fill_rules(0);
+            }
+            UiAct::DeleteRule => {
+                let Some(i) = self.settings_win.as_ref().map(|w| w.get_rule_index()) else { return };
+                if i >= 0 && (i as usize) < self.settings.rules.len() {
+                    self.settings.rules.remove(i as usize);
+                    self.save();
+                    self.fill_rules(i.min(self.settings.rules.len() as i32 - 1));
+                }
+            }
+            UiAct::MoveRule(d) => {
+                let Some(i) = self.settings_win.as_ref().map(|w| w.get_rule_index()) else { return };
+                let j = i + d;
+                if i >= 0 && j >= 0 && (j as usize) < self.settings.rules.len() && (i as usize) < self.settings.rules.len() {
+                    self.settings.rules.swap(i as usize, j as usize);
+                    self.save();
+                    self.fill_rules(j);
+                }
+            }
+            UiAct::BrowseChime => {
+                if let Some(p) = sys::file_dialog(false, "Choose a sound", &[("Sounds", "*.wav;*.mp3;*.ogg;*.m4a;*.flac")], "") {
+                    if let Some(w) = &self.settings_win {
+                        w.set_r_chime(s(&p.display().to_string()));
+                    }
+                }
+            }
+            UiAct::SavePopups => {
+                let Some(w) = &self.settings_win else { return };
+                let i = w.get_monitor_index();
+                let mons = sys::monitors();
+                self.settings.popups.monitor = if i <= 0 { String::new() } else { mons.get(i as usize - 1).map(|m| m.device.clone()).unwrap_or_default() };
+                self.settings.popups.default_width = w.get_popup_width().clamp(240, 1600);
+                self.settings.popups.chime = w.get_popup_chime();
+                self.settings.popups.flash_wall_instead = w.get_flash_wall();
+                self.save();
+            }
+            UiAct::ResetSizes => {
+                self.settings.popups.sizes.clear();
+                self.save();
+            }
+            UiAct::SaveLayout => {
+                let Some(w) = &self.settings_win else { return };
+                let name = w.get_new_layout_name().trim().to_string();
+                if self.settings.wall.current.is_empty() {
+                    sys::message_box("The camera wall is empty. Open cameras on the wall first (tray menu > Camera wall).");
+                    return;
+                }
+                let name = if name.is_empty() { format!("Layout {}", self.settings.wall.layouts.len() + 1) } else { name };
+                let windows = self.settings.wall.current.clone();
+                match self.settings.wall.layouts.iter_mut().find(|l| l.name == name) {
+                    Some(l) => l.windows = windows,
+                    None => self.settings.wall.layouts.push(Layout { name, windows }),
+                }
+                w.set_new_layout_name(s(""));
+                self.save();
+                self.fill_layouts();
+            }
+            UiAct::RestoreLayout(i) => self.restore_layout(i as usize),
+            UiAct::DeleteLayout(i) => {
+                if (i as usize) < self.settings.wall.layouts.len() {
+                    self.settings.wall.layouts.remove(i as usize);
+                    self.save();
+                    self.fill_layouts();
+                }
+            }
+            UiAct::SaveWallOptions => {
+                if let Some(w) = &self.settings_win {
+                    self.settings.wall.open_at_start = w.get_wall_at_start();
+                    self.save();
+                }
+            }
+            UiAct::BrowseRing => {
+                if let Some(p) = sys::file_dialog(false, "Choose a ring sound", &[("Sounds", "*.wav;*.mp3;*.ogg;*.m4a;*.flac")], "") {
+                    if let Some(w) = &self.settings_win {
+                        w.set_ring_sound(s(&p.display().to_string()));
+                    }
+                }
+            }
+            UiAct::PreviewRing => {
+                if self.sound.take().is_some() {
+                    return;
+                }
+                let Some(w) = &self.settings_win else { return };
+                let path = w.get_ring_sound().to_string();
+                let path = if path.trim().is_empty() { audio::builtin_sound(true).display().to_string() } else { path };
+                let si = w.get_speaker_index();
+                let dev = if si <= 0 { String::new() } else { self.speaker_devices.get(si as usize - 1).map(|d| d.id.clone()).unwrap_or_default() };
+                match audio::play_sound(&path, w.get_ring_volume().clamp(0, 100) as u32, false, &audio::mpv_device_name(&dev)) {
+                    Ok(snd) => self.sound = Some(snd),
+                    Err(e) => sys::message_box(&format!("Cannot play the sound: {e:#}")),
+                }
+            }
+            UiAct::TestMic => {
+                let Some(w) = &self.settings_win else { return };
+                if self.mic_test.take().is_some() {
+                    w.set_mic_testing(false);
+                    w.set_mic_test_level(0.0);
+                    return;
+                }
+                let mi = w.get_mic_index();
+                let dev = if mi <= 0 { String::new() } else { self.mic_devices.get(mi as usize - 1).map(|d| d.id.clone()).unwrap_or_default() };
+                match audio::start_mic_test(&dev) {
+                    Ok(m) => {
+                        self.mic_test = Some(m);
+                        w.set_mic_testing(true);
+                    }
+                    Err(e) => sys::message_box(&format!("Cannot open the microphone: {e:#}")),
+                }
+            }
+            UiAct::SaveDoorbell => {
+                let Some(w) = &self.settings_win else { return };
+                let db = &mut self.settings.doorbell;
+                db.ring_sound = w.get_ring_sound().trim().to_string();
+                db.ring_volume = w.get_ring_volume().clamp(0, 100) as u32;
+                db.repeat_until_answered = w.get_ring_repeat();
+                db.ring_timeout_s = w.get_ring_timeout().clamp(5, 300) as u32;
+                let mi = w.get_mic_index();
+                db.mic_device = if mi <= 0 { String::new() } else { self.mic_devices.get(mi as usize - 1).map(|d| d.id.clone()).unwrap_or_default() };
+                let si = w.get_speaker_index();
+                db.speaker_device = if si <= 0 { String::new() } else { self.speaker_devices.get(si as usize - 1).map(|d| d.id.clone()).unwrap_or_default() };
+                db.talk_mode = if w.get_talk_mode() == 1 { TalkMode::PushToTalk } else { TalkMode::OpenMic };
+                db.close_on_hang_up = w.get_close_on_hangup();
+                db.bring_to_front = w.get_bring_to_front();
+                self.save();
+            }
+            UiAct::SaveHotkeys => {
+                let Some(w) = &self.settings_win else { return };
+                let hk = &mut self.settings.hotkeys;
+                hk.all_cameras = w.get_hk_all().trim().to_string();
+                hk.wall = w.get_hk_wall().trim().to_string();
+                hk.dismiss = w.get_hk_dismiss().trim().to_string();
+                hk.snooze = w.get_hk_snooze().trim().to_string();
+                hk.answer = w.get_hk_answer().trim().to_string();
+                self.save();
+                self.apply_hotkeys();
+                self.refresh_settings_status();
+            }
+            UiAct::SaveUpdates => {
+                let Some(w) = &self.settings_win else { return };
+                self.settings.updates.mode = match w.get_update_mode() {
+                    1 => UpdateMode::Notify,
+                    2 => UpdateMode::Off,
+                    _ => UpdateMode::Automatic,
+                };
+                self.settings.updates.channel = if w.get_update_channel() == 1 { UpdateChannel::PreRelease } else { UpdateChannel::Stable };
+                self.save();
+            }
+            UiAct::CheckUpdates => {
+                let dl = self.settings.updates.mode == UpdateMode::Automatic;
+                self.update.status = "Checking...".into();
+                self.start_update_check(dl);
+            }
+            UiAct::InstallUpdate => self.handle(Cmd::Menu(30)),
+            UiAct::SetAutostart(on) => {
+                let r = sys::set_autostart(on);
+                if let Some(w) = &self.settings_win {
+                    w.set_autostart(sys::autostart_enabled());
+                    w.set_about_status(s(&match r {
+                        Ok(()) => if on { "Porchlight starts with Windows." } else { "Porchlight no longer starts with Windows." }.to_string(),
+                        Err(e) => format!("Could not change it: {e:#}"),
+                    }));
+                }
+            }
+            UiAct::Export => {
+                if let Some(p) = sys::file_dialog(true, "Export settings", &[("Settings", "*.json")], "porchlight-settings.json") {
+                    let msg = match std::fs::write(&p, self.settings.export_json()) {
+                        Ok(()) => format!("Exported to {} (without the API key or password).", p.display()),
+                        Err(e) => format!("Export failed: {e}"),
+                    };
+                    if let Some(w) = &self.settings_win {
+                        w.set_about_status(s(&msg));
+                    }
+                }
+            }
+            UiAct::Import => {
+                if let Some(p) = sys::file_dialog(false, "Import settings", &[("Settings", "*.json")], "") {
+                    let r = std::fs::read_to_string(&p).map_err(anyhow::Error::from).and_then(|t| self.settings.import_json(&t));
+                    let msg = match r {
+                        Ok(new) => {
+                            let addr_changed = new.connection.addresses != self.settings.connection.addresses;
+                            self.settings = new;
+                            self.save();
+                            self.apply_hotkeys();
+                            if addr_changed && !self.args.demo {
+                                self.client.reconfigure(conn_config(&self.settings));
+                            }
+                            self.fill_settings();
+                            "Imported. Your saved API key and password were kept.".to_string()
+                        }
+                        Err(e) => format!("Import failed: {e:#}"),
+                    };
+                    if let Some(w) = &self.settings_win {
+                        w.set_about_status(s(&msg));
+                    }
+                }
+            }
+            UiAct::OpenLogFolder => sys::open_url(&sys::data_dir().display().to_string()),
+            UiAct::SettingsClosed => {
+                self.mic_test = None;
+                self.sound = None;
+                if let Some(w) = &self.settings_win {
+                    w.set_mic_testing(false);
+                }
+            }
+            UiAct::HistoryOpen(i) => {
+                let cam = self.history.iter().nth(i as usize).map(|e| e.camera_id.clone());
+                if let Some(c) = cam {
+                    self.open_live(&c);
+                }
+            }
+            UiAct::HistoryClear => {
+                self.history = porchlight::core::misc::History::new(200);
+                self.refresh_history();
+            }
+        }
+    }
+}
+
+fn wire_settings(w: &SettingsWindow) {
+    w.on_save_connection(|| q(UiAct::SaveConnection));
+    w.on_forget_pins(|| q(UiAct::ForgetPins));
+    w.on_select_rule(|i| q(UiAct::SelectRule(i)));
+    w.on_toggle_rule_camera(|i| q(UiAct::ToggleRuleCamera(i)));
+    w.on_toggle_rule_type(|i| q(UiAct::ToggleRuleType(i)));
+    w.on_apply_rule(|| q(UiAct::ApplyRule));
+    w.on_add_rule(|| q(UiAct::AddRule));
+    w.on_delete_rule(|| q(UiAct::DeleteRule));
+    w.on_move_rule(|d| q(UiAct::MoveRule(d)));
+    w.on_browse_chime(|| q(UiAct::BrowseChime));
+    w.on_save_popups(|| q(UiAct::SavePopups));
+    w.on_reset_sizes(|| q(UiAct::ResetSizes));
+    w.on_save_layout(|| q(UiAct::SaveLayout));
+    w.on_restore_layout(|i| q(UiAct::RestoreLayout(i)));
+    w.on_delete_layout(|i| q(UiAct::DeleteLayout(i)));
+    w.on_save_wall_options(|| q(UiAct::SaveWallOptions));
+    w.on_browse_ring(|| q(UiAct::BrowseRing));
+    w.on_preview_ring(|| q(UiAct::PreviewRing));
+    w.on_test_mic(|| q(UiAct::TestMic));
+    w.on_save_doorbell(|| q(UiAct::SaveDoorbell));
+    w.on_save_hotkeys(|| q(UiAct::SaveHotkeys));
+    w.on_save_updates(|| q(UiAct::SaveUpdates));
+    w.on_check_updates(|| q(UiAct::CheckUpdates));
+    w.on_install_update(|| q(UiAct::InstallUpdate));
+    w.on_set_autostart(|on| q(UiAct::SetAutostart(on)));
+    w.on_export_settings(|| q(UiAct::Export));
+    w.on_import_settings(|| q(UiAct::Import));
+    w.on_open_log_folder(|| q(UiAct::OpenLogFolder));
+    w.window().on_close_requested(|| {
+        q(UiAct::SettingsClosed);
+        slint::CloseRequestResponse::HideWindow
+    });
+}
+
+fn bring_to_front(w: &slint::Window) {
+    // winit brings a newly shown window forward; for a hidden-then-shown window ask again.
+    w.set_minimized(false);
+}

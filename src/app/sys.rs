@@ -1,0 +1,282 @@
+//! Small Windows helpers: paths, logging, DPAPI, autostart, opening URLs, wide strings.
+
+use anyhow::{anyhow, Result};
+use base64::Engine;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use windows::core::{HSTRING, PCWSTR};
+use windows::Win32::Foundation::{HLOCAL, LocalFree};
+use windows::Win32::Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPT_INTEGER_BLOB};
+use windows::Win32::System::Registry::*;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+/// %AppData%\Porchlight (settings); PORCHLIGHT_HOME overrides it for tests.
+pub fn config_dir() -> PathBuf {
+    if let Some(h) = std::env::var_os("PORCHLIGHT_HOME") {
+        let d = PathBuf::from(h).join("config");
+        let _ = std::fs::create_dir_all(&d);
+        return d;
+    }
+    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let d = base.join("Porchlight");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+/// %LocalAppData%\Porchlight (log, thumbnails, update staging).
+pub fn data_dir() -> PathBuf {
+    if let Some(h) = std::env::var_os("PORCHLIGHT_HOME") {
+        let d = PathBuf::from(h).join("data");
+        let _ = std::fs::create_dir_all(&d);
+        return d;
+    }
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let d = base.join("Porchlight");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+pub fn exe_dir() -> PathBuf {
+    std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())).unwrap_or_else(|| PathBuf::from("."))
+}
+
+// ---------------------------------------------------------------- logging
+
+struct FileLog {
+    file: Mutex<Option<std::fs::File>>,
+}
+
+impl log::Log for FileLog {
+    fn enabled(&self, m: &log::Metadata) -> bool {
+        m.level() <= log::Level::Info || m.target().starts_with("porchlight")
+    }
+    fn log(&self, r: &log::Record) {
+        if !self.enabled(r.metadata()) {
+            return;
+        }
+        let line = format!("{} {:5} {}: {}\n", chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f"), r.level(), r.target(), r.args());
+        if let Ok(mut g) = self.file.lock() {
+            if let Some(f) = g.as_mut() {
+                let _ = f.write_all(line.as_bytes());
+            }
+        }
+        if cfg!(debug_assertions) {
+            eprint!("{line}");
+        }
+    }
+    fn flush(&self) {}
+}
+
+pub fn init_logging() {
+    let path = data_dir().join("porchlight.log");
+    // keep the log small: start over above 2 MB, keeping one old copy
+    if std::fs::metadata(&path).map(|m| m.len() > 2_000_000).unwrap_or(false) {
+        let _ = std::fs::rename(&path, data_dir().join("porchlight.old.log"));
+    }
+    let file = OpenOptions::new().create(true).append(true).open(&path).ok();
+    let logger = Box::leak(Box::new(FileLog { file: Mutex::new(file) }));
+    let _ = log::set_logger(logger);
+    log::set_max_level(log::LevelFilter::Debug);
+}
+
+// ---------------------------------------------------------------- DPAPI
+
+pub fn protect(plain: &str) -> Result<String> {
+    if plain.is_empty() {
+        return Ok(String::new());
+    }
+    unsafe {
+        let bytes = plain.as_bytes();
+        let input = CRYPT_INTEGER_BLOB { cbData: bytes.len() as u32, pbData: bytes.as_ptr() as *mut u8 };
+        let mut out = CRYPT_INTEGER_BLOB::default();
+        CryptProtectData(&input, &HSTRING::from("Porchlight"), None, None, None, 0, &mut out)?;
+        let v = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+        let _ = LocalFree(HLOCAL(out.pbData as _));
+        Ok(base64::engine::general_purpose::STANDARD.encode(v))
+    }
+}
+
+pub fn unprotect(enc: &str) -> Result<String> {
+    if enc.is_empty() {
+        return Ok(String::new());
+    }
+    let data = base64::engine::general_purpose::STANDARD.decode(enc)?;
+    unsafe {
+        let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr() as *mut u8 };
+        let mut out = CRYPT_INTEGER_BLOB::default();
+        CryptUnprotectData(&input, None, None, None, None, 0, &mut out).map_err(|e| anyhow!("cannot decrypt (made on another PC or user?): {e}"))?;
+        let v = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+        let _ = LocalFree(HLOCAL(out.pbData as _));
+        Ok(String::from_utf8(v)?)
+    }
+}
+
+// ---------------------------------------------------------------- autostart
+
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+pub fn autostart_enabled() -> bool {
+    unsafe {
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(RUN_KEY), 0, KEY_READ, &mut key).is_err() {
+            return false;
+        }
+        let ok = RegQueryValueExW(key, &HSTRING::from("Porchlight"), None, None, None, None).is_ok();
+        let _ = RegCloseKey(key);
+        ok
+    }
+}
+
+pub fn set_autostart(on: bool) -> Result<()> {
+    unsafe {
+        let mut key = HKEY::default();
+        RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(RUN_KEY), 0, KEY_SET_VALUE, &mut key).ok()?;
+        let r = if on {
+            let exe = std::env::current_exe()?;
+            let v = wide(&format!("\"{}\" --autostart", exe.display()));
+            let bytes = std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 2);
+            RegSetValueExW(key, &HSTRING::from("Porchlight"), 0, REG_SZ, Some(bytes))
+        } else {
+            RegDeleteValueW(key, &HSTRING::from("Porchlight"))
+        };
+        let _ = RegCloseKey(key);
+        r.ok()?;
+        Ok(())
+    }
+}
+
+pub fn open_url(url: &str) {
+    let u = wide(url);
+    let verb = wide("open");
+    unsafe {
+        ShellExecuteW(None, PCWSTR(verb.as_ptr()), PCWSTR(u.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+    }
+}
+
+pub fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+/// Monotonic milliseconds since the app started.
+pub fn mono_ms() -> u64 {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+// ---------------------------------------------------------------- monitors and dialogs
+
+#[derive(Debug, Clone)]
+pub struct Monitor {
+    pub device: String,
+    pub work: porchlight::core::placement::Rect,
+    pub full: porchlight::core::placement::Rect,
+    pub primary: bool,
+}
+
+pub fn monitors() -> Vec<Monitor> {
+    use windows::Win32::Foundation::{BOOL, LPARAM, RECT};
+    use windows::Win32::Graphics::Gdi::*;
+    unsafe extern "system" fn cb(h: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
+        let out = &mut *(data.0 as *mut Vec<Monitor>);
+        let mut mi = MONITORINFOEXW::default();
+        mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(h, &mut mi as *mut _ as *mut MONITORINFO).as_bool() {
+            let r = |r: RECT| porchlight::core::placement::Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top);
+            let len = mi.szDevice.iter().position(|&c| c == 0).unwrap_or(mi.szDevice.len());
+            out.push(Monitor {
+                device: String::from_utf16_lossy(&mi.szDevice[..len]),
+                work: r(mi.monitorInfo.rcWork),
+                full: r(mi.monitorInfo.rcMonitor),
+                primary: mi.monitorInfo.dwFlags & 1 != 0,
+            });
+        }
+        true.into()
+    }
+    let mut out: Vec<Monitor> = vec![];
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(cb), LPARAM(&mut out as *mut _ as isize));
+    }
+    out
+}
+
+/// The monitor named `device`, else the primary one.
+pub fn monitor_for(device: &str) -> Monitor {
+    let all = monitors();
+    all.iter()
+        .find(|m| !device.is_empty() && m.device == device)
+        .or_else(|| all.iter().find(|m| m.primary))
+        .or(all.first())
+        .cloned()
+        .unwrap_or(Monitor {
+            device: String::new(),
+            work: porchlight::core::placement::Rect::new(0, 0, 1920, 1040),
+            full: porchlight::core::placement::Rect::new(0, 0, 1920, 1080),
+            primary: true,
+        })
+}
+
+/// DPI scale of the monitor holding `r`.
+pub fn scale_at(r: porchlight::core::placement::Rect) -> f32 {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    unsafe {
+        let m = MonitorFromPoint(POINT { x: r.x + r.w / 2, y: r.y + r.h / 2 }, MONITOR_DEFAULTTOPRIMARY);
+        let (mut x, mut y) = (96u32, 96u32);
+        let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+        x as f32 / 96.0
+    }
+}
+
+/// Open or save file dialog. `filter`: pairs of (description, pattern) like ("Sounds", "*.wav;*.mp3").
+pub fn file_dialog(save: bool, title: &str, filter: &[(&str, &str)], default_name: &str) -> Option<PathBuf> {
+    use windows::core::PWSTR;
+    use windows::Win32::UI::Controls::Dialogs::*;
+    let mut f: Vec<u16> = vec![];
+    for (d, p) in filter {
+        f.extend(d.encode_utf16());
+        f.push(0);
+        f.extend(p.encode_utf16());
+        f.push(0);
+    }
+    f.push(0);
+    let mut buf = vec![0u16; 1024];
+    for (i, c) in default_name.encode_utf16().take(1000).enumerate() {
+        buf[i] = c;
+    }
+    let t = wide(title);
+    let ext = wide("json");
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        lpstrFilter: PCWSTR(f.as_ptr()),
+        lpstrFile: PWSTR(buf.as_mut_ptr()),
+        nMaxFile: buf.len() as u32,
+        lpstrTitle: PCWSTR(t.as_ptr()),
+        lpstrDefExt: if save { PCWSTR(ext.as_ptr()) } else { PCWSTR::null() },
+        Flags: if save { OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR } else { OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR },
+        ..Default::default()
+    };
+    let ok = unsafe { if save { GetSaveFileNameW(&mut ofn).as_bool() } else { GetOpenFileNameW(&mut ofn).as_bool() } };
+    if !ok {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(PathBuf::from(String::from_utf16_lossy(&buf[..len])))
+}
+
+pub fn message_box(text: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK};
+    let t = wide(text);
+    let c = wide("Porchlight");
+    unsafe {
+        MessageBoxW(None, PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), MB_OK | MB_ICONINFORMATION);
+    }
+}

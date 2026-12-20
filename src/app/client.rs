@@ -1,0 +1,464 @@
+//! Connection to the Protect console (runs on the tokio runtime). Logs in, loads cameras,
+//! follows the events websocket, reconnects with backoff, and answers stream-URL, snapshot and
+//! talkback requests from the UI.
+
+use crate::app::tls::{pinned_config, PinState};
+use anyhow::{anyhow, bail, Context, Result};
+use futures_util::{SinkExt, StreamExt};
+use porchlight::core::model::{Camera, ProtectEvent};
+use porchlight::core::protect;
+use porchlight::core::settings::AuthMode;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::{mpsc, watch};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::Connector;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConnStatus {
+    NotConfigured,
+    Connecting { attempt: u32 },
+    Connected { address: String, api: &'static str },
+    Error(String),
+}
+
+#[derive(Debug, Clone)]
+pub enum ToUi {
+    Status(ConnStatus),
+    Cameras(Vec<Camera>),
+    Event(ProtectEvent),
+    /// The connection was re-established: alerts that were open may have ended meanwhile.
+    Resync,
+    /// New certificate pins to save (host -> fingerprint).
+    Pins(BTreeMap<String, String>),
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ConnConfig {
+    pub addresses: Vec<String>,
+    pub auth: AuthMode,
+    pub api_key: String,
+    pub username: String,
+    pub password: String,
+    pub pinned: BTreeMap<String, String>,
+}
+
+impl ConnConfig {
+    pub fn is_complete(&self) -> bool {
+        !self.addresses.iter().all(|a| a.trim().is_empty())
+            && match self.auth {
+                AuthMode::ApiKey => !self.api_key.is_empty(),
+                AuthMode::Password => !self.username.is_empty() && !self.password.is_empty(),
+            }
+    }
+}
+
+#[derive(Clone)]
+enum Auth {
+    ApiKey(String),
+    Private { csrf: String, cookie: String },
+}
+
+/// A live session on one console address.
+#[derive(Clone)]
+pub struct Session {
+    pub host: String,
+    http: reqwest::Client,
+    auth: Auth,
+    rtsps_port: u16,
+    cameras: Vec<Camera>,
+    last_update_id: String,
+}
+
+impl Session {
+    fn base(&self) -> String {
+        format!("https://{}", self.host)
+    }
+
+    fn req(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+        let r = self.http.request(method, format!("{}{}", self.base(), path));
+        match &self.auth {
+            Auth::ApiKey(k) => r.header("X-API-KEY", k),
+            Auth::Private { csrf, cookie } => r.header("X-CSRF-Token", csrf).header("Cookie", cookie),
+        }
+    }
+
+    pub fn is_public(&self) -> bool {
+        matches!(self.auth, Auth::ApiKey(_))
+    }
+
+    /// RTSPS URL for a camera; `high` picks the main stream, else the low-res substream.
+    pub async fn stream_url(&self, camera: &str, high: bool) -> Result<String> {
+        match &self.auth {
+            Auth::ApiKey(_) => {
+                let path = format!("/proxy/protect/integration/v1/cameras/{camera}/rtsps-stream");
+                let order: &[&str] = if high { &["high", "medium", "low"] } else { &["low", "medium", "high"] };
+                let existing = self.req(reqwest::Method::GET, &path).send().await?;
+                if existing.status().is_success() {
+                    let text = existing.text().await?;
+                    for q in order {
+                        if let Some(u) = protect::public_stream_url(&text, q) {
+                            return Ok(protect::replace_host(&u, &self.host));
+                        }
+                    }
+                }
+                // not active yet: ask Protect to create it, falling back through the qualities
+                for q in order {
+                    let resp = self.req(reqwest::Method::POST, &path).json(&serde_json::json!({ "qualities": [q] })).send().await?;
+                    let status = resp.status();
+                    let text = resp.text().await.unwrap_or_default();
+                    if status.is_success() {
+                        if let Some(u) = protect::public_stream_url(&text, q) {
+                            return Ok(protect::replace_host(&u, &self.host));
+                        }
+                    }
+                    log::debug!("rtsps-stream {q} for {camera}: {status} {text}");
+                }
+                bail!("Protect gave no RTSPS stream for this camera")
+            }
+            Auth::Private { .. } => {
+                let cam = self.cameras.iter().find(|c| c.id == camera).ok_or_else(|| anyhow!("unknown camera"))?;
+                protect::private_stream_url(cam, &self.host, self.rtsps_port, high)
+                    .ok_or_else(|| anyhow!("RTSP is off for {}. Turn it on in Protect: camera > Settings > Advanced > RTSP.", cam.name))
+            }
+        }
+    }
+
+    pub async fn snapshot(&self, camera: &str) -> Result<Vec<u8>> {
+        let path = match &self.auth {
+            Auth::ApiKey(_) => format!("/proxy/protect/integration/v1/cameras/{camera}/snapshot?highQuality=false"),
+            Auth::Private { .. } => format!("/proxy/protect/api/cameras/{camera}/snapshot?ts={}&force=true&w=320", chrono::Utc::now().timestamp_millis()),
+        };
+        let r = self.req(reqwest::Method::GET, &path).timeout(Duration::from_secs(8)).send().await?;
+        if !r.status().is_success() {
+            bail!("snapshot: {}", r.status());
+        }
+        Ok(r.bytes().await?.to_vec())
+    }
+
+    /// Opens a talkback session (Integration API): where to send the audio and in which codec.
+    pub async fn talkback(&self, camera: &str) -> Result<protect::TalkbackSession> {
+        match &self.auth {
+            Auth::ApiKey(_) => {
+                let r = self.req(reqwest::Method::POST, &format!("/proxy/protect/integration/v1/cameras/{camera}/talkback-session")).send().await?;
+                let status = r.status();
+                let text = r.text().await?;
+                if !status.is_success() {
+                    bail!("talkback-session: {status} {text}");
+                }
+                protect::public_talkback(&text)
+            }
+            Auth::Private { .. } => {
+                // newer firmware: Opus over RTP straight to the camera
+                let r = self
+                    .req(reqwest::Method::GET, &format!("/proxy/protect/api/tcp/talkback?camera={camera}&source=ucore"))
+                    .send()
+                    .await?;
+                let status = r.status();
+                let text = r.text().await?;
+                if !status.is_success() {
+                    bail!("talkback: {status} {text}");
+                }
+                let v: serde_json::Value = serde_json::from_str(&text)?;
+                let url = v.get("audioRemoteTrackUrl").and_then(|u| u.as_str()).ok_or_else(|| anyhow!("talkback: no audioRemoteTrackUrl"))?;
+                Ok(protect::TalkbackSession { url: url.to_string(), codec: "opus".into(), sampling_rate: 24000 })
+            }
+        }
+    }
+
+    /// Link to open the camera in the Protect web app.
+    pub fn web_url(&self, camera: &str) -> String {
+        format!("{}/protect/devices/{}", self.base(), camera)
+    }
+}
+
+/// Handle the UI keeps: send it a new config; read the current session for requests.
+#[derive(Clone)]
+pub struct Client {
+    pub rt: Arc<tokio::runtime::Runtime>,
+    config_tx: watch::Sender<ConnConfig>,
+    pub session: Arc<Mutex<Option<Session>>>,
+}
+
+impl Client {
+    pub fn start(rt: Arc<tokio::runtime::Runtime>, config: ConnConfig, to_ui: Arc<dyn Fn(ToUi) + Send + Sync>) -> Client {
+        let (config_tx, config_rx) = watch::channel(config);
+        let session = Arc::new(Mutex::new(None));
+        let s2 = session.clone();
+        rt.spawn(run(config_rx, to_ui, s2));
+        Client { rt, config_tx, session }
+    }
+
+    pub fn reconfigure(&self, cfg: ConnConfig) {
+        let _ = self.config_tx.send(cfg);
+    }
+
+    pub fn current(&self) -> Option<Session> {
+        self.session.lock().unwrap().clone()
+    }
+
+    /// Runs `f` with the current session on the runtime; `done` gets the result on the runtime thread.
+    pub fn with_session<F, Fut, T>(&self, f: F, done: impl FnOnce(Result<T>) + Send + 'static)
+    where
+        F: FnOnce(Session) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<T>> + Send,
+        T: Send + 'static,
+    {
+        let sess = self.current();
+        self.rt.spawn(async move {
+            let r = match sess {
+                Some(s) => f(s).await,
+                None => Err(anyhow!("not connected to the console")),
+            };
+            done(r);
+        });
+    }
+}
+
+async fn run(mut cfg_rx: watch::Receiver<ConnConfig>, to_ui: Arc<dyn Fn(ToUi) + Send + Sync>, session: Arc<Mutex<Option<Session>>>) {
+    let pins = Arc::new(Mutex::new(PinState::default()));
+    loop {
+        let cfg = cfg_rx.borrow_and_update().clone();
+        *session.lock().unwrap() = None;
+        if !cfg.is_complete() {
+            to_ui(ToUi::Status(ConnStatus::NotConfigured));
+            if cfg_rx.changed().await.is_err() {
+                return;
+            }
+            continue;
+        }
+        {
+            let mut p = pins.lock().unwrap();
+            p.pinned = cfg.pinned.clone().into_iter().map(|(k, v)| (k.split(':').next().unwrap_or(&k).to_string(), v)).collect();
+        }
+        let mut attempt = 0u32;
+        let mut had_session = false;
+        'conn: loop {
+            attempt += 1;
+            to_ui(ToUi::Status(ConnStatus::Connecting { attempt }));
+            let mut last_err = anyhow!("no address");
+            for addr in cfg.addresses.iter().map(|a| a.trim()).filter(|a| !a.is_empty()) {
+                let addr = addr.trim_start_matches("https://").trim_end_matches('/').to_string();
+                let before: HashMap<String, String> = pins.lock().unwrap().pinned.clone();
+                let r = tokio::select! {
+                    r = connect_once(&addr, &cfg, pins.clone(), &to_ui, &session, &mut had_session) => r,
+                    _ = cfg_rx.changed() => { break 'conn; }
+                };
+                let after = pins.lock().unwrap().pinned.clone();
+                if after != before {
+                    to_ui(ToUi::Pins(after.into_iter().collect()));
+                }
+                *session.lock().unwrap() = None;
+                match r {
+                    Ok(()) => {
+                        attempt = 0;
+                        last_err = anyhow!("connection closed");
+                    }
+                    Err(e) => {
+                        log::warn!("{addr}: {e:#}");
+                        last_err = e;
+                    }
+                }
+            }
+            to_ui(ToUi::Status(ConnStatus::Error(format!("{last_err:#}"))));
+            let delay = Duration::from_secs((1u64 << attempt.min(5)).min(30));
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => {}
+                _ = cfg_rx.changed() => { break 'conn; }
+            }
+        }
+    }
+}
+
+fn http_client(pins: Arc<Mutex<PinState>>) -> Result<reqwest::Client> {
+    let tls = pinned_config(pins);
+    Ok(reqwest::Client::builder()
+        .use_preconfigured_tls((*tls).clone())
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(20))
+        .build()?)
+}
+
+async fn connect_once(
+    addr: &str,
+    cfg: &ConnConfig,
+    pins: Arc<Mutex<PinState>>,
+    to_ui: &Arc<dyn Fn(ToUi) + Send + Sync>,
+    session: &Arc<Mutex<Option<Session>>>,
+    had_session: &mut bool,
+) -> Result<()> {
+    let http = http_client(pins.clone())?;
+    let mut sess = match cfg.auth {
+        AuthMode::ApiKey => {
+            let s = Session { host: addr.into(), http, auth: Auth::ApiKey(cfg.api_key.clone()), rtsps_port: 7441, cameras: vec![], last_update_id: String::new() };
+            let info = s.req(reqwest::Method::GET, "/proxy/protect/integration/v1/meta/info").send().await.context("cannot reach the console")?;
+            match info.status().as_u16() {
+                200 => {}
+                401 | 403 => bail!("the API key was refused ({}). Create one in Protect: Settings > Control Plane > Integrations.", info.status()),
+                404 => bail!("this console has no Protect Integration API (404). Update Protect, or use a username and password."),
+                s => bail!("meta/info: HTTP {s}"),
+            }
+            let v: serde_json::Value = info.json().await.unwrap_or_default();
+            log::info!("{addr}: Protect {}", v.get("applicationVersion").and_then(|x| x.as_str()).unwrap_or("?"));
+            s
+        }
+        AuthMode::Password => login_private(addr, http, &cfg.username, &cfg.password).await?,
+    };
+    load_cameras(&mut sess).await?;
+    to_ui(ToUi::Cameras(sess.cameras.clone()));
+    *session.lock().unwrap() = Some(sess.clone());
+    if *had_session {
+        to_ui(ToUi::Resync);
+    }
+    *had_session = true;
+    to_ui(ToUi::Status(ConnStatus::Connected { address: addr.to_string(), api: if sess.is_public() { "Integration API" } else { "private API" } }));
+    let pins_now: BTreeMap<String, String> = pins.lock().unwrap().pinned.clone().into_iter().collect();
+    to_ui(ToUi::Pins(pins_now));
+    follow_events(&mut sess, pins, to_ui, session).await
+}
+
+async fn login_private(addr: &str, http: reqwest::Client, user: &str, pass: &str) -> Result<Session> {
+    let base = format!("https://{addr}");
+    let first = http.get(&base).send().await.context("cannot reach the console")?;
+    let mut csrf = first.headers().get("x-csrf-token").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let mut req = http.post(format!("{base}/api/auth/login")).json(&serde_json::json!({"username": user, "password": pass, "rememberMe": true, "token": ""}));
+    if !csrf.is_empty() {
+        req = req.header("X-CSRF-Token", &csrf);
+    }
+    let r = req.send().await?;
+    if r.status().as_u16() == 401 || r.status().as_u16() == 403 {
+        bail!("the console refused the username or password");
+    }
+    if !r.status().is_success() {
+        bail!("login: HTTP {}", r.status());
+    }
+    if let Some(t) = r.headers().get("x-updated-csrf-token").or_else(|| r.headers().get("x-csrf-token")).and_then(|v| v.to_str().ok()) {
+        csrf = t.to_string();
+    }
+    let cookie = r
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|c| c.starts_with("TOKEN=") || c.starts_with("UOS_TOKEN="))
+        .map(|c| c.split(';').next().unwrap_or("").to_string())
+        .ok_or_else(|| anyhow!("login gave no session cookie"))?;
+    Ok(Session { host: addr.into(), http, auth: Auth::Private { csrf, cookie }, rtsps_port: 7441, cameras: vec![], last_update_id: String::new() })
+}
+
+async fn load_cameras(sess: &mut Session) -> Result<()> {
+    match sess.auth {
+        Auth::ApiKey(_) => {
+            let r = sess.req(reqwest::Method::GET, "/proxy/protect/integration/v1/cameras").send().await?;
+            if !r.status().is_success() {
+                bail!("cameras: HTTP {}", r.status());
+            }
+            sess.cameras = protect::public_cameras(&r.text().await?)?;
+        }
+        Auth::Private { .. } => {
+            let r = sess.req(reqwest::Method::GET, "/proxy/protect/api/bootstrap").send().await?;
+            if !r.status().is_success() {
+                bail!("bootstrap: HTTP {}", r.status());
+            }
+            let b = protect::private_bootstrap(&r.text().await?)?;
+            sess.cameras = b.cameras;
+            sess.rtsps_port = b.rtsps_port;
+            sess.last_update_id = b.last_update_id;
+        }
+    }
+    log::info!("{} cameras", sess.cameras.len());
+    Ok(())
+}
+
+async fn follow_events(
+    sess: &mut Session,
+    pins: Arc<Mutex<PinState>>,
+    to_ui: &Arc<dyn Fn(ToUi) + Send + Sync>,
+    session: &Arc<Mutex<Option<Session>>>,
+) -> Result<()> {
+    let (url, public) = match &sess.auth {
+        Auth::ApiKey(_) => (format!("wss://{}/proxy/protect/integration/v1/subscribe/events", sess.host), true),
+        Auth::Private { .. } => (format!("wss://{}/proxy/protect/ws/updates?lastUpdateId={}", sess.host, sess.last_update_id), false),
+    };
+    let mut req = url.into_client_request()?;
+    match &sess.auth {
+        Auth::ApiKey(k) => {
+            req.headers_mut().insert("X-API-KEY", HeaderValue::from_str(k)?);
+        }
+        Auth::Private { csrf, cookie } => {
+            req.headers_mut().insert("Cookie", HeaderValue::from_str(cookie)?);
+            req.headers_mut().insert("X-CSRF-Token", HeaderValue::from_str(csrf)?);
+        }
+    }
+    let connector = Connector::Rustls(pinned_config(pins));
+    let (ws, _) = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async_tls_with_config(req, None, false, Some(connector)))
+        .await
+        .context("events websocket timed out")??;
+    log::info!("events websocket open ({})", if public { "integration" } else { "private" });
+    let (mut tx, mut rx) = ws.split();
+    let mut ping = tokio::time::interval(Duration::from_secs(60));
+    ping.tick().await;
+    let mut cams_refresh = tokio::time::interval(Duration::from_secs(300));
+    cams_refresh.tick().await;
+    let mut last_rx = tokio::time::Instant::now();
+    loop {
+        tokio::select! {
+            msg = rx.next() => {
+                let Some(msg) = msg else { return Ok(()) };
+                let msg = msg?;
+                last_rx = tokio::time::Instant::now();
+                match msg {
+                    Message::Text(t) if public => {
+                        if let Some(ev) = protect::public_event(&t) { to_ui(ToUi::Event(ev)); }
+                    }
+                    Message::Binary(b) if !public => {
+                        match protect::private_packet(&b) {
+                            Ok((a, d)) => {
+                                if let Some(id) = &a.new_update_id { sess.last_update_id = id.clone(); }
+                                if let Some(ev) = protect::private_event(&a, &d) { to_ui(ToUi::Event(ev)); }
+                            }
+                            Err(e) => log::debug!("bad packet: {e}"),
+                        }
+                    }
+                    Message::Close(f) => { log::info!("websocket closed: {f:?}"); return Ok(()); }
+                    _ => {}
+                }
+            }
+            _ = ping.tick() => {
+                if last_rx.elapsed() > Duration::from_secs(190) {
+                    bail!("no answer from the console for 3 minutes");
+                }
+                tx.send(Message::Ping(Vec::new().into())).await?;
+            }
+            _ = cams_refresh.tick() => {
+                let mut s2 = sess.clone();
+                if load_cameras(&mut s2).await.is_ok() {
+                    sess.cameras = s2.cameras;
+                    *session.lock().unwrap() = Some(sess.clone());
+                    to_ui(ToUi::Cameras(sess.cameras.clone()));
+                }
+            }
+        }
+    }
+}
+
+/// Sends UDP datagrams (talkback RTP). Returns a sender; drop it to stop.
+pub fn udp_sender(rt: &tokio::runtime::Runtime, target: String) -> mpsc::UnboundedSender<Vec<u8>> {
+    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    rt.spawn(async move {
+        let sock = match tokio::net::UdpSocket::bind("0.0.0.0:0").await {
+            Ok(s) => s,
+            Err(e) => return log::warn!("talkback socket: {e}"),
+        };
+        if let Err(e) = sock.connect(&target).await {
+            return log::warn!("talkback connect {target}: {e}");
+        }
+        while let Some(p) = rx.recv().await {
+            let _ = sock.send(&p).await;
+        }
+    });
+    tx
+}
