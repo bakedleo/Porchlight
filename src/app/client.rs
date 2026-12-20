@@ -71,9 +71,108 @@ pub struct Session {
     rtsps_port: u16,
     cameras: Vec<Camera>,
     last_update_id: String,
+    /// Address that reached the video port last time (shared by clones of the session).
+    video_host: Arc<Mutex<Option<String>>>,
+    /// Pin store and a way to report new pins, for the video port's certificate.
+    video_tls: Option<(Arc<Mutex<PinState>>, Arc<dyn Fn(ToUi) + Send + Sync>)>,
 }
 
 impl Session {
+    /// TLS handshake on the video port with the same pinning as the API (trust on first use).
+    /// For a self-signed console certificate the pinned certificate is written out and FFmpeg gets
+    /// it as its only trusted CA, with the certificate's own name for the host check, so FFmpeg
+    /// keeps checking too. Returns the extra spec appended to the stream URL ("" or "\u{2}ca\u{2}name").
+    async fn check_video_cert(&self, tcp: tokio::net::TcpStream, host: &str) -> Result<String> {
+        let (pins, report) = match &self.video_tls {
+            Some((p, r)) => (p.clone(), Some(r.clone())),
+            None => (Arc::new(Mutex::new(PinState::default())), None),
+        };
+        let before = pins.lock().unwrap().pinned.clone();
+        let connector = tokio_rustls::TlsConnector::from(pinned_config(pins.clone()));
+        let name = rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|_| anyhow!("bad host name {host}"))?;
+        let tls = tokio::time::timeout(std::time::Duration::from_secs(5), connector.connect(name, tcp)).await.map_err(|_| anyhow!("TLS handshake timed out"))??;
+        let der = tls.get_ref().1.peer_certificates().and_then(|c| c.first()).map(|c| c.as_ref().to_vec()).ok_or_else(|| anyhow!("no certificate"))?;
+        drop(tls);
+        let after = pins.lock().unwrap().pinned.clone();
+        if after != before {
+            if let Some(r) = report {
+                r(ToUi::Pins(after.into_iter().collect()));
+            }
+        }
+        let (_, cert) = x509_parser::parse_x509_certificate(&der).map_err(|e| anyhow!("unreadable certificate: {e}"))?;
+        if cert.subject() != cert.issuer() {
+            return Ok(String::new()); // issued by a real CA: FFmpeg's normal checks apply
+        }
+        let mut names: Vec<String> = vec![];
+        if let Ok(Some(san)) = cert.subject_alternative_name() {
+            for n in &san.value.general_names {
+                if let x509_parser::extensions::GeneralName::DNSName(d) = n {
+                    names.push(d.to_string());
+                }
+            }
+        }
+        if let Some(cn) = cert.subject().iter_common_name().next().and_then(|c| c.as_str().ok()) {
+            names.push(cn.to_string());
+        }
+        let vname = names.into_iter().find(|n| !n.contains('[') && !n.contains('*')).ok_or_else(|| anyhow!("the certificate names no host"))?;
+        let dir = crate::app::sys::data_dir().join("certs");
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(format!("{}.pem", crate::app::tls::fingerprint(&der)));
+        if !path.exists() {
+            use base64::Engine;
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&der);
+            let body: Vec<&str> = b64.as_bytes().chunks(64).map(|c| std::str::from_utf8(c).unwrap()).collect();
+            std::fs::write(&path, format!("-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n", body.join("\n")))?;
+        }
+        Ok(format!("\u{2}{}\u{2}{vname}", path.display()))
+    }
+
+    /// Protect hands out RTSPS URLs with the console's own LAN address. That is right at home, but
+    /// over a VPN, or when the API address is a web proxy (Cloudflare and the like only pass HTTPS),
+    /// one of them cannot reach port 7441. Try the address Protect gave, then the one we connected
+    /// with, and keep the first that answers.
+    async fn reachable_video_url(&self, url: &str) -> Result<String> {
+        let (url_host, port) = protect::url_host_port(url).ok_or_else(|| anyhow!("odd stream URL from Protect"))?;
+        let api_host = self.host.split(':').next().unwrap_or(&self.host).to_string();
+        let mut cands: Vec<String> = vec![];
+        if let Some(c) = self.video_host.lock().unwrap().clone() {
+            cands.push(c);
+        }
+        for h in [url_host.clone(), api_host.clone()] {
+            if !cands.contains(&h) {
+                cands.push(h);
+            }
+        }
+        let mut tls_err = None;
+        for h in &cands {
+            let tcp = match tokio::time::timeout(std::time::Duration::from_secs(3), tokio::net::TcpStream::connect((h.as_str(), port))).await {
+                Ok(Ok(t)) => t,
+                _ => {
+                    log::info!("video port {port} not reachable at {h}");
+                    continue;
+                }
+            };
+            if !url.starts_with("rtsps:") {
+                *self.video_host.lock().unwrap() = Some(h.clone());
+                return Ok(protect::replace_host(url, h));
+            }
+            match self.check_video_cert(tcp, h).await {
+                Ok(spec) => {
+                    *self.video_host.lock().unwrap() = Some(h.clone());
+                    return Ok(format!("{}{}", protect::replace_host(url, h), spec));
+                }
+                Err(e) => {
+                    log::warn!("video certificate at {h}:{port}: {e:#}");
+                    tls_err = Some(e);
+                }
+            }
+        }
+        if let Some(e) = tls_err {
+            bail!("The console's video certificate was not accepted: {e:#}");
+        }
+        bail!("Can't reach the console's video port {port} (tried {}). Video needs the console's LAN or VPN address; a web proxy such as Cloudflare only passes the API.", cands.join(", "))
+    }
+
     fn base(&self) -> String {
         format!("https://{}", self.host)
     }
@@ -101,7 +200,7 @@ impl Session {
                     let text = existing.text().await?;
                     for q in order {
                         if let Some(u) = protect::public_stream_url(&text, q) {
-                            return Ok(protect::replace_host(&u, &self.host));
+                            return self.reachable_video_url(&u).await;
                         }
                     }
                 }
@@ -112,7 +211,7 @@ impl Session {
                     let text = resp.text().await.unwrap_or_default();
                     if status.is_success() {
                         if let Some(u) = protect::public_stream_url(&text, q) {
-                            return Ok(protect::replace_host(&u, &self.host));
+                            return self.reachable_video_url(&u).await;
                         }
                     }
                     log::debug!("rtsps-stream {q} for {camera}: {status} {text}");
@@ -121,8 +220,8 @@ impl Session {
             }
             Auth::Private { .. } => {
                 let cam = self.cameras.iter().find(|c| c.id == camera).ok_or_else(|| anyhow!("unknown camera"))?;
-                protect::private_stream_url(cam, &self.host, self.rtsps_port, high)
-                    .ok_or_else(|| anyhow!("RTSP is off for {}. Turn it on in Protect: camera > Settings > Advanced > RTSP.", cam.name))
+                let u = protect::private_stream_url(cam, &self.host, self.rtsps_port, high).ok_or_else(|| anyhow!("RTSP is off for {}. Turn it on in Protect: camera > Settings > Advanced > RTSP.", cam.name))?;
+                self.reachable_video_url(&u).await
             }
         }
     }
@@ -293,7 +392,7 @@ async fn connect_once(
     let http = http_client(pins.clone())?;
     let mut sess = match cfg.auth {
         AuthMode::ApiKey => {
-            let s = Session { host: addr.into(), http, auth: Auth::ApiKey(cfg.api_key.clone()), rtsps_port: 7441, cameras: vec![], last_update_id: String::new() };
+            let s = Session { host: addr.into(), http, auth: Auth::ApiKey(cfg.api_key.clone()), rtsps_port: 7441, cameras: vec![], last_update_id: String::new(), video_host: Default::default(), video_tls: None };
             let info = s.req(reqwest::Method::GET, "/proxy/protect/integration/v1/meta/info").send().await.context("cannot reach the console")?;
             match info.status().as_u16() {
                 200 => {}
@@ -307,6 +406,7 @@ async fn connect_once(
         }
         AuthMode::Password => login_private(addr, http, &cfg.username, &cfg.password).await?,
     };
+    sess.video_tls = Some((pins.clone(), to_ui.clone()));
     load_cameras(&mut sess).await?;
     to_ui(ToUi::Cameras(sess.cameras.clone()));
     *session.lock().unwrap() = Some(sess.clone());
@@ -346,7 +446,7 @@ async fn login_private(addr: &str, http: reqwest::Client, user: &str, pass: &str
         .find(|c| c.starts_with("TOKEN=") || c.starts_with("UOS_TOKEN="))
         .map(|c| c.split(';').next().unwrap_or("").to_string())
         .ok_or_else(|| anyhow!("login gave no session cookie"))?;
-    Ok(Session { host: addr.into(), http, auth: Auth::Private { csrf, cookie }, rtsps_port: 7441, cameras: vec![], last_update_id: String::new() })
+    Ok(Session { host: addr.into(), http, auth: Auth::Private { csrf, cookie }, rtsps_port: 7441, cameras: vec![], last_update_id: String::new(), video_host: Default::default(), video_tls: None })
 }
 
 async fn load_cameras(sess: &mut Session) -> Result<()> {

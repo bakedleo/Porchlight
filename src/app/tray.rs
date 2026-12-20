@@ -244,6 +244,10 @@ pub fn show_menu(items: Vec<MenuItem>) {
         build(menu, &items);
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
+        if let Some((x, y, ms)) = SCRIPTED_MENU.with(|s| s.borrow_mut().take()) {
+            pt = POINT { x, y };
+            SetTimer(h, 77, ms, Some(end_menu_timer));
+        }
         let _ = SetForegroundWindow(h);
         let id = TrackPopupMenuEx(menu, (TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN).0, pt.x, pt.y, h, None);
         let _ = PostMessageW(h, WM_NULL, WPARAM(0), LPARAM(0));
@@ -270,8 +274,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_TRAY => {
             let ev = (lp.0 & 0xffff) as u32;
             match ev {
-                WM_CONTEXTMENU | WM_RBUTTONUP => push(Cmd::TrayMenu),
-                0x400 | 0x401 | WM_LBUTTONUP => push(Cmd::TrayClick),
+                // Version 4 icons send WM_RBUTTONUP and then WM_CONTEXTMENU (and WM_LBUTTONUP, then
+                // NIN_SELECT) for one click: act on one of each, or the menu opens twice.
+                WM_CONTEXTMENU => push(Cmd::TrayMenu),
+                0x400 | 0x401 => push(Cmd::TrayClick),
                 0x405 => push(Cmd::BalloonClick),
                 _ => {}
             }
@@ -293,4 +299,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
+}
+
+thread_local! {
+    /// Test scripts: show the menu at this point and close it after this many ms.
+    pub static SCRIPTED_MENU: RefCell<Option<(i32, i32, u32)>> = const { RefCell::new(None) };
+}
+
+unsafe extern "system" fn end_menu_timer(h: HWND, _: u32, id: usize, _: u32) {
+    let _ = KillTimer(h, id);
+    let _ = EndMenu();
 }

@@ -30,7 +30,7 @@ own a little after things go quiet. A doorbell ring becomes a call you can answe
 - **All cameras** (Ctrl+Alt+V): a grid of every camera, with doorbells in a portrait column.
   Alerting cameras get an orange border. Click a tile to enlarge it, and press F11 for full
   screen.
-- **Tray menu**: connection status, all cameras, camera wall, layouts, snooze (15 min, 1 h,
+- **Tray icon**: left-click lists your cameras (open one live in its own window) and *All cameras*. Right-click menu: connection status, all cameras, camera wall, layouts, snooze (15 min, 1 h,
   or until resumed), alert history (last 200, with snapshots), dismiss all (Ctrl+Alt+D),
   settings, updates, quit.
 - **Hotkeys** you can change; an option to start with Windows.
@@ -48,12 +48,25 @@ own a little after things go quiet. A doorbell ring becomes a call you can answe
    *Settings → Advanced → RTSP*, and turn on at least the low and high streams.
    With the API key Porchlight can also ask Protect for the stream itself, but turning it on
    in Protect is the dependable way.
-3. **Install Porchlight.** Download `porchlight-windows-x64.zip` from the
-   [latest release](https://git.szehner.com/claude/porchlight/releases/latest), unzip it to a
-   folder of your own (for example `%LocalAppData%\Programs\Porchlight`), and run
-   `porchlight.exe`. Keep `libmpv-2.dll` next to it.
+3. **Install Porchlight.** Download `porchlight-setup-x64.exe` from the
+   [releases page](https://git.szehner.com/claude/porchlight/releases) and run it.
+   - It installs for your Windows account only, so it needs no admin rights. The install
+     folder is `%LocalAppData%\Programs\Porchlight`.
+   - It adds a Start menu shortcut, an optional desktop shortcut, and a *Start Porchlight when
+     Windows starts* option (on by default; the same setting as in Porchlight's *About* page).
+   - You can uninstall it from *Settings → Apps*. The uninstaller asks whether to keep your
+     settings.
+   - The installer is not code-signed, so Windows SmartScreen may warn: choose *More info →
+     Run anyway*. Each download has a `.sha256` and a minisign `.minisig` next to it, so you
+     can check it.
+   - **Portable instead:** unzip `porchlight-windows-x64.zip` anywhere and run
+     `porchlight.exe`, with `libmpv-2.dll` next to it.
 4. **Connect.** Settings opens on the first start.
-   - Enter the console's LAN address (e.g. `192.168.1.1`) and paste the API key.
+   - Enter the console's address (e.g. `192.168.1.1`, or a host name) and paste the API key.
+   - Video goes straight to the console on port 7441. Porchlight first tries the address
+     Protect itself reports, usually its LAN IP, then the address you entered. A host name
+     behind a web proxy such as Cloudflare works for alerts, but video still needs the LAN or
+     VPN address to be reachable.
    - Press *Save and connect*. The tray icon's dot turns green when Porchlight is connected.
    - On the first connection Porchlight remembers the console's certificate. If the
      certificate ever changes, Porchlight refuses to connect until you press *Forget
@@ -116,9 +129,13 @@ publishes.
 
 ## Known limits
 
-- **Video stream certificate.** Video comes over RTSPS, which is encrypted, but libmpv/FFmpeg
-  does not check the console's certificate on the stream. The API connection, which carries
-  the key, is pinned.
+- **Video certificate.** Video comes over RTSPS. Porchlight checks the certificate on port
+  7441 against the same kind of pin as the API connection (trust on first use). For the
+  console's self-signed certificate, it gives FFmpeg that one pinned certificate as its only
+  trusted CA, so a different certificate is refused there too.
+- **Logs.** `%LocalAppData%\Porchlight\porchlight.log`. Setting `PORCHLIGHT_MPV_LOG=1` also
+  writes one mpv log per video. Those mpv logs contain the stream URLs, so don't share them
+  publicly.
 - **Two-way talk** uses Protect's Opus talkback (Integration API `talkback-session`, or the
   private API on recent firmware). Older doorbells that only offer AAC talkback are not
   supported.

@@ -50,6 +50,7 @@ fn main() {
     let mut i = 0;
     let mut open_settings = false;
     let mut settings_page = 0u32;
+    let mut script = String::new();
     while i < argv.len() {
         match argv[i].as_str() {
             "--demo" => args.demo = true,
@@ -60,6 +61,10 @@ fn main() {
                 i += 1;
             }
             "--autostart" => {}
+            "--script" => {
+                script = argv.get(i + 1).cloned().unwrap_or_default();
+                i += 1;
+            }
             "--settings" => {
                 open_settings = true;
                 if let Some(n) = argv.get(i + 1).and_then(|p| p.parse::<u32>().ok()) {
@@ -90,6 +95,7 @@ fn main() {
             std::mem::forget(_m);
         }
         app::updater::cleanup_old();
+        app::sys::sync_installed_version();
     }
 
     let rt = Arc::new(
@@ -126,6 +132,8 @@ fn main() {
         slint::Timer::single_shot(std::time::Duration::from_millis(500), || app::tray::notify("Porchlight demo", "Test cameras and a scripted run of alerts. Nothing is sent anywhere."));
     }
 
+    run_script(&script);
+
     if let Err(e) = slint::run_event_loop_until_quit() {
         log::error!("event loop: {e}");
     }
@@ -134,5 +142,29 @@ fn main() {
     drop(state);
     if let Ok(rt) = Arc::try_unwrap(rt) {
         rt.shutdown_timeout(std::time::Duration::from_millis(500));
+    }
+}
+
+/// Test hook: `--script "2000:menu=20,4000:traymenu=1400x900,6000:hotkey=3"` queues commands at
+/// the given times (ms after start), so menus and windows can be checked without clicking.
+#[cfg(windows)]
+fn run_script(script: &str) {
+    use app::ui_queue::{push, Cmd};
+    for step in script.split(',').filter(|s| !s.trim().is_empty()) {
+        let Some((at, action)) = step.split_once(':') else { continue };
+        let Ok(at) = at.trim().parse::<u64>() else { continue };
+        let (name, arg) = action.split_once('=').unwrap_or((action, ""));
+        let (name, arg) = (name.trim().to_string(), arg.trim().to_string());
+        slint::Timer::single_shot(std::time::Duration::from_millis(at), move || match name.as_str() {
+            "menu" => push(Cmd::Menu(arg.parse().unwrap_or(0))),
+            "hotkey" => push(Cmd::Hotkey(arg.parse().unwrap_or(0))),
+            "traymenu" => {
+                let (x, y) = arg.split_once('x').map(|(x, y)| (x.parse().unwrap_or(800), y.parse().unwrap_or(600))).unwrap_or((800, 600));
+                app::tray::SCRIPTED_MENU.with(|s| *s.borrow_mut() = Some((x, y, 8000)));
+                push(Cmd::TrayMenu);
+            }
+            "quit" => push(Cmd::Menu(99)),
+            other => log::warn!("script: unknown action {other}"),
+        });
     }
 }

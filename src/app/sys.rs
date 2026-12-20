@@ -280,3 +280,40 @@ pub fn message_box(text: &str) {
         MessageBoxW(None, PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), MB_OK | MB_ICONINFORMATION);
     }
 }
+
+const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{570646CF-8F56-4BCB-851C-9024A1AB3BB3}_is1";
+
+fn reg_read_string(key: HKEY, name: &str) -> Option<String> {
+    unsafe {
+        let mut len = 0u32;
+        RegQueryValueExW(key, &HSTRING::from(name), None, None, None, Some(&mut len)).ok().ok()?;
+        let mut buf = vec![0u16; (len as usize / 2) + 1];
+        let mut len2 = (buf.len() * 2) as u32;
+        RegQueryValueExW(key, &HSTRING::from(name), None, None, Some(buf.as_mut_ptr() as *mut u8), Some(&mut len2)).ok().ok()?;
+        let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(String::from_utf16_lossy(&buf[..n]))
+    }
+}
+
+/// When this copy was put in place by the installer, keeps the version shown in
+/// Apps and Features in step after a self-update (the updater swaps files in the install folder).
+pub fn sync_installed_version() {
+    unsafe {
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(UNINSTALL_KEY), 0, KEY_READ | KEY_SET_VALUE, &mut key).is_err() {
+            return; // portable copy
+        }
+        let loc = reg_read_string(key, "InstallLocation").unwrap_or_default();
+        let here = exe_dir();
+        let same = !loc.is_empty() && PathBuf::from(loc.trim_end_matches('\\')).canonicalize().ok() == here.canonicalize().ok();
+        if same && reg_read_string(key, "DisplayVersion").as_deref() != Some(porchlight::VERSION) {
+            for (name, value) in [("DisplayVersion", porchlight::VERSION.to_string()), ("DisplayName", "Porchlight".to_string())] {
+                let v = wide(&value);
+                let bytes = std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 2);
+                let _ = RegSetValueExW(key, &HSTRING::from(name), 0, REG_SZ, Some(bytes));
+            }
+            log::info!("Apps and Features entry now shows {}", porchlight::VERSION);
+        }
+        let _ = RegCloseKey(key);
+    }
+}

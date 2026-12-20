@@ -4,6 +4,7 @@
 use porchlight::core::model::{AlertType, Camera, Channel, ProtectEvent};
 
 pub struct Demo {
+    script: &'static [Step],
     start: u64,
     step: usize,
     round: u32,
@@ -28,6 +29,20 @@ const SCRIPT: &[Step] = &[
     Step { at_ms: 40_000, camera: "garage", kind: "smartDetectZone", types: &[AlertType::Vehicle], end: false },
     Step { at_ms: 50_000, camera: "garage", kind: "smartDetectZone", types: &[], end: true },
 ];
+const BUSY: &[Step] = &[
+    Step { at_ms: 2_000, camera: "drive", kind: "smartDetectZone", types: &[AlertType::Person], end: false },
+    Step { at_ms: 3_000, camera: "yard", kind: "smartDetectZone", types: &[AlertType::Animal], end: false },
+    Step { at_ms: 4_000, camera: "garage", kind: "smartDetectZone", types: &[AlertType::Vehicle], end: false },
+    Step { at_ms: 5_000, camera: "side", kind: "smartDetectZone", types: &[AlertType::Person], end: false },
+    Step { at_ms: 6_000, camera: "porch", kind: "smartDetectZone", types: &[AlertType::Person, AlertType::Animal], end: false },
+    Step { at_ms: 7_000, camera: "shed", kind: "smartDetectZone", types: &[AlertType::Person], end: false },
+    Step { at_ms: 30_000, camera: "drive", kind: "smartDetectZone", types: &[], end: true },
+    Step { at_ms: 30_000, camera: "yard", kind: "smartDetectZone", types: &[], end: true },
+    Step { at_ms: 30_000, camera: "garage", kind: "smartDetectZone", types: &[], end: true },
+    Step { at_ms: 30_000, camera: "side", kind: "smartDetectZone", types: &[], end: true },
+    Step { at_ms: 30_000, camera: "porch", kind: "smartDetectZone", types: &[], end: true },
+    Step { at_ms: 30_000, camera: "shed", kind: "smartDetectZone", types: &[], end: true },
+];
 const ROUND_MS: u64 = 90_000;
 
 const CAMS: &[(&str, &str, bool)] = &[
@@ -42,7 +57,8 @@ const CAMS: &[(&str, &str, bool)] = &[
 
 impl Demo {
     pub fn new() -> Demo {
-        Demo { start: crate::app::sys::mono_ms(), step: 0, round: 0 }
+        let script = if std::env::var("PORCHLIGHT_DEMO").as_deref() == Ok("busy") { BUSY } else { SCRIPT };
+        Demo { script, start: crate::app::sys::mono_ms(), step: 0, round: 0 }
     }
 
     pub fn cameras(&self) -> Vec<Camera> {
@@ -93,7 +109,7 @@ impl Demo {
             self.round += 1;
             return out;
         }
-        while let Some(s) = SCRIPT.get(self.step) {
+        while let Some(s) = self.script.get(self.step) {
             if s.at_ms > t {
                 break;
             }

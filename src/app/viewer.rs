@@ -37,6 +37,8 @@ pub struct Tile {
     pub video: HWND,
     pub url: Option<String>,
     pub retry_at: Option<u64>,
+    /// Set while a stream is loading; a watchdog acts if no picture comes.
+    pub waiting_since: Option<u64>,
 }
 
 pub struct Viewer {
@@ -170,6 +172,7 @@ impl Viewer {
                     video,
                     url: None,
                     retry_at: None,
+                    waiting_since: None,
                 });
             }
             let v = Viewer { hwnd, tiles, enlarged: None, fullscreen: None };
@@ -248,7 +251,8 @@ impl Viewer {
             }
         }
         if let Some(p) = &t.player {
-            p.load(url);
+            crate::app::mpv::load_stream(p, url);
+            t.waiting_since = Some(crate::app::sys::mono_ms());
         }
     }
 
@@ -291,13 +295,19 @@ impl Viewer {
         }
         for (id, extra) in evs {
             match id {
-                crate::app::mpv::EV_PLAYBACK_RESTART | crate::app::mpv::EV_VIDEO_RECONFIG => self.set_notice(i, None),
+                crate::app::mpv::EV_PLAYBACK_RESTART => {
+                    if let Some(t) = self.tiles.get_mut(i) {
+                        t.waiting_since = None;
+                    }
+                    self.set_notice(i, None)
+                }
                 crate::app::mpv::EV_END_FILE => {
                     if let Some((reason, _)) = extra {
                         if reason == crate::app::mpv::END_REASON_ERROR || reason == crate::app::mpv::END_REASON_EOF {
                             self.set_notice(i, Some("Video lost. Retrying...".into()));
                             if let Some(t) = self.tiles.get_mut(i) {
                                 t.retry_at = Some(now + 3000);
+                                t.waiting_since = None;
                             }
                         }
                     }
@@ -308,15 +318,34 @@ impl Viewer {
     }
 
     pub fn tick(&mut self, now: u64) {
+        let mut changed = false;
         for t in self.tiles.iter_mut() {
             if let (Some(at), Some(url)) = (t.retry_at, t.url.clone()) {
                 if now >= at {
                     t.retry_at = None;
                     if let Some(p) = &t.player {
-                        p.load(&url);
+                        crate::app::mpv::load_stream(p, &url);
+                        t.waiting_since = Some(now);
                     }
                 }
             }
+            if let (Some(since), Some(url)) = (t.waiting_since, t.url.clone()) {
+                if now >= since + crate::app::camview::WATCHDOG_MS {
+                    log::info!("{}: no picture after 15 s, reloading", t.name);
+                    t.notice = Some(crate::app::camview::NO_PICTURE.into());
+                    changed = true;
+                    if let Some(p) = &t.player {
+                        crate::app::mpv::load_stream(p, &url);
+                    }
+                    t.waiting_since = Some(now);
+                    unsafe {
+                        let _ = InvalidateRect(t.hwnd, None, true);
+                    }
+                }
+            }
+        }
+        if changed {
+            self.sync_info();
         }
     }
 

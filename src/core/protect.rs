@@ -116,6 +116,18 @@ pub fn replace_host(url: &str, host: &str) -> String {
     }
 }
 
+/// Host and port of a URL (`rtsps://10.0.0.1:7441/x` -> ("10.0.0.1", 7441)); rtsps defaults to 7441.
+pub fn url_host_port(url: &str) -> Option<(String, u16)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split('/').next()?;
+    let authority = authority.rsplit_once('@').map(|(_, a)| a).unwrap_or(authority);
+    match authority.rsplit_once(':') {
+        Some((h, p)) if !h.is_empty() => Some((h.to_string(), p.parse().ok()?)),
+        _ if !authority.is_empty() => Some((authority.to_string(), if scheme == "rtsps" { 7441 } else if scheme == "rtsp" { 554 } else { 443 })),
+        _ => None,
+    }
+}
+
 // ---------------------------------------------------------------- private API
 
 pub struct Bootstrap {
@@ -335,6 +347,9 @@ mod tests {
         assert_eq!(replace_host("rtsps://192.168.1.1:7441/abc?enableSrtp", "10.8.0.1"), "rtsps://10.8.0.1:7441/abc?enableSrtp");
         assert_eq!(replace_host("rtsps://192.168.1.1:7441/abc", "10.8.0.1:443"), "rtsps://10.8.0.1:7441/abc");
         assert_eq!(replace_host("https://a/b", "c"), "https://c/b");
+        assert_eq!(url_host_port("rtsps://10.0.0.5:7441/abc?enableSrtp"), Some(("10.0.0.5".into(), 7441)));
+        assert_eq!(url_host_port("rtsps://cam.example/abc"), Some(("cam.example".into(), 7441)));
+        assert_eq!(url_host_port("nonsense"), None);
     }
 
     #[test]

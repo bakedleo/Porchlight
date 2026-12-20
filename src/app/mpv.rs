@@ -123,6 +123,14 @@ impl Player {
                 log::debug!("mpv option {k}={v}: {e}");
             }
         }
+        // Troubleshooting: PORCHLIGHT_MPV_LOG=1 writes mpv-<n>.log next to porchlight.log (stream URLs are in it).
+        if std::env::var_os("PORCHLIGHT_MPV_LOG").is_some() {
+            static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = crate::app::sys::data_dir().join(format!("mpv-{n}.log"));
+            let _ = p.set_option("log-file", &path.display().to_string());
+            let _ = p.set_option("msg-level", "all=v");
+        }
         let r = unsafe { (api.initialize)(h) };
         if r < 0 {
             bail!("mpv_initialize: {}", p.err(r));
@@ -220,7 +228,7 @@ pub fn live_options(muted: bool) -> Vec<(&'static str, &'static str)> {
         ("hwdec", "d3d11va,auto-safe"),
         ("profile", "low-latency"),
         ("cache", "no"),
-        ("demuxer-lavf-o", "rtsp_transport=tcp,fflags=+nobuffer"),
+        ("demuxer-lavf-o", lavf_opts()),
         ("demuxer-lavf-probe-info", "nostreams"),
         ("demuxer-lavf-analyzeduration", "0.4"),
         ("video-latency-hacks", "yes"),
@@ -288,4 +296,24 @@ impl Drop for OpusEncoder {
             unsafe { d(self.enc) }
         }
     }
+}
+
+const LAVF_BASE: &str = "rtsp_transport=tcp,fflags=+nobuffer";
+
+fn lavf_opts() -> &'static str {
+    LAVF_BASE
+}
+
+/// Loads a stream spec from the client: "url" or "url\u{2}ca-file\u{2}cert-name". With a CA file,
+/// FFmpeg's TLS trusts only the pinned console certificate and checks it carries that name
+/// (the RTSP layer passes these options on to its TLS connection).
+pub fn load_stream(p: &Player, spec: &str) {
+    let mut parts = spec.split('\u{2}');
+    let url = parts.next().unwrap_or("");
+    let opts = match (parts.next(), parts.next()) {
+        (Some(ca), Some(name)) => format!("{LAVF_BASE},ca_file=[{}],verifyhost=[{name}]", ca.replace('\\', "/")),
+        _ => LAVF_BASE.to_string(),
+    };
+    p.set("demuxer-lavf-o", &opts);
+    p.load(url);
 }

@@ -76,6 +76,8 @@ pub struct View {
     pub user_sized: bool,
     pub stream_url: Option<String>,
     pub retry_at: Option<u64>,
+    /// Set while a stream is loading; a watchdog acts if no picture comes.
+    pub waiting_since: Option<u64>,
 }
 
 pub type ViewRc = Rc<RefCell<View>>;
@@ -150,6 +152,7 @@ impl View {
             user_sized: false,
             stream_url: None,
             retry_at: None,
+            waiting_since: None,
         }
     }
 
@@ -462,7 +465,8 @@ impl View {
             }
         }
         if let Some(p) = &self.player {
-            p.load(url);
+            crate::app::mpv::load_stream(p, url);
+            self.waiting_since = Some(mono_ms());
         }
     }
 
@@ -484,7 +488,8 @@ impl View {
         }
         for (id, extra) in events {
             match id {
-                crate::app::mpv::EV_PLAYBACK_RESTART | crate::app::mpv::EV_VIDEO_RECONFIG => {
+                crate::app::mpv::EV_PLAYBACK_RESTART => {
+                    self.waiting_since = None;
                     if self.notice.is_some() {
                         self.set_notice(None);
                     }
@@ -500,6 +505,7 @@ impl View {
                             log::info!("{}: video stopped ({why}), retrying", self.camera_name);
                             self.set_notice(Some(format!("Video lost ({why}). Retrying...")));
                             self.retry_at = Some(mono_ms() + 3000);
+                            self.waiting_since = None;
                         }
                     }
                 }
@@ -514,8 +520,19 @@ impl View {
             if now >= at {
                 self.retry_at = None;
                 if let Some(p) = &self.player {
-                    p.load(&url);
+                    crate::app::mpv::load_stream(p, &url);
+                    self.waiting_since = Some(now);
                 }
+            }
+        }
+        if let (Some(since), Some(url)) = (self.waiting_since, self.stream_url.clone()) {
+            if now >= since + WATCHDOG_MS {
+                log::info!("{}: no picture after {} s, reloading", self.camera_name, WATCHDOG_MS / 1000);
+                self.set_notice(Some(NO_PICTURE.into()));
+                if let Some(p) = &self.player {
+                    crate::app::mpv::load_stream(p, &url);
+                }
+                self.waiting_since = Some(now);
             }
         }
     }
@@ -853,3 +870,7 @@ unsafe extern "system" fn video_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
 }
+
+/// How long a stream may load before the watchdog says so and reloads it.
+pub const WATCHDOG_MS: u64 = 15_000;
+pub const NO_PICTURE: &str = "No picture after 15 s, retrying. Check that RTSP is on for this camera in Protect.";

@@ -38,6 +38,7 @@ const M_CHECK_UPDATES: u32 = 31;
 const M_QUIT: u32 = 99;
 const M_WALL_CAM: u32 = 1000;
 const M_LAYOUT: u32 = 2000;
+const M_LIVE_CAM: u32 = 3000;
 
 pub const HK_ALL: i32 = 1;
 pub const HK_WALL: i32 = 2;
@@ -254,7 +255,7 @@ impl App {
             Cmd::DoubleClick { view } => self.toggle_hd(view),
             Cmd::Moved { view } => self.on_moved(view),
             Cmd::TrayMenu => self.show_tray_menu(),
-            Cmd::TrayClick => self.toggle_viewer(),
+            Cmd::TrayClick => self.show_camera_menu(),
             Cmd::BalloonClick => {
                 if let Some(c) = self.last_toast_camera.clone() {
                     self.open_live(&c);
@@ -624,6 +625,9 @@ impl App {
     }
 
     fn on_stream_url(&mut self, view: u64, url: Result<String, String>) {
+        if let Err(e) = &url {
+            log::warn!("stream for view {view}: {e}");
+        }
         // URLs from the network carry camera and quality for the cache
         let url = url.map(|u| {
             let mut parts = u.split('\u{1}');
@@ -1257,6 +1261,28 @@ impl App {
         tray::show_menu(items);
     }
 
+    /// Left-click menu: All cameras, then each camera to open it live in its own window.
+    fn show_camera_menu(&mut self) {
+        let mut items = vec![
+            MenuItem::Item { id: M_ALL, text: "All cameras".into(), enabled: !self.cameras.is_empty(), checked: self.viewer.is_some(), bold: true },
+            MenuItem::Sep,
+        ];
+        for (i, c) in self.sorted_cameras().iter().enumerate() {
+            items.push(MenuItem::Item { id: M_LIVE_CAM + i as u32, text: c.name.clone(), enabled: c.connected, checked: self.alert_views.contains_key(&c.id), bold: false });
+        }
+        if self.cameras.is_empty() {
+            let why = if matches!(self.status, ConnStatus::Connected { .. }) { "(no cameras)" } else { "(not connected)" };
+            items.push(MenuItem::Item { id: 0, text: why.into(), enabled: false, checked: false, bold: false });
+        }
+        tray::show_menu(items);
+    }
+
+    fn sorted_cameras(&self) -> Vec<Camera> {
+        let mut cams = self.cameras.clone();
+        cams.sort_by_key(|c| c.name.to_lowercase());
+        cams
+    }
+
     fn set_snooze(&mut self, s: Snooze) {
         self.snooze = s;
         let label = match s {
@@ -1302,6 +1328,12 @@ impl App {
             }
             M_QUIT => self.quit(),
             id if (500..508).contains(&id) => self.open_settings((id - 500) as i32),
+            id if (M_LIVE_CAM..M_LIVE_CAM + 500).contains(&id) => {
+                if let Some(c) = self.sorted_cameras().get((id - M_LIVE_CAM) as usize) {
+                    let cid = c.id.clone();
+                    self.open_live(&cid);
+                }
+            }
             id if (M_WALL_CAM..M_LAYOUT).contains(&id) => {
                 let mut cams: Vec<&Camera> = self.cameras.iter().collect();
                 cams.sort_by_key(|c| c.name.to_lowercase());
@@ -1310,7 +1342,7 @@ impl App {
                     self.toggle_wall_camera(&cid);
                 }
             }
-            id if id >= M_LAYOUT => self.restore_layout((id - M_LAYOUT) as usize),
+            id if (M_LAYOUT..M_LIVE_CAM).contains(&id) => self.restore_layout((id - M_LAYOUT) as usize),
             _ => {}
         }
     }

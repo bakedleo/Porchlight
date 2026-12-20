@@ -70,6 +70,7 @@ fn main() {
         let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
         let ico = out.join("porchlight.ico");
         std::fs::write(&ico, icon::ico_file(&[16, 20, 24, 32, 40, 48, 64, 256])).unwrap();
+        write_if_changed(&assets.join("porchlight.ico"), &icon::ico_file(&[16, 20, 24, 32, 40, 48, 64, 256]));
         let manifest = out.join("porchlight.manifest");
         std::fs::write(&manifest, MANIFEST).unwrap();
         let ver = std::env::var("CARGO_PKG_VERSION").unwrap();
