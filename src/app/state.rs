@@ -1,30 +1,27 @@
-//! The app: owns settings, the Protect client, the popups, wall, viewer, doorbell call and
+//! The app: owns settings, the Protect client, the camera windows, doorbell call and
 //! updates, and handles every queued command on the UI thread.
 
 use crate::app::flyout::{self, FlyCam, FlyState, StatusKind};
 use crate::app::audio::{self, Mic, Sound};
-use crate::app::camview::{self, Btn, CallState, Kind, View, ViewRc};
+use crate::app::camview::{self, Btn, CallState, View, ViewRc};
+use crate::app::client::StreamPick;
 use crate::app::client::{Client, ConnConfig, ConnStatus, ToUi};
 use crate::app::sys::{self, mono_ms, now_ms};
 use crate::app::tray::{self, MenuItem, Status};
-use crate::app::ui_queue::{post, Cmd, WALL_RECTS, WORK_AREAS};
+use crate::app::ui_queue::{post, Cmd, WIN_RECTS, WORK_AREAS};
 use crate::app::updater::{self, UpdateMsg};
-use crate::app::viewer::{Viewer, ViewerCmd};
 use porchlight::core::events::{AlertChange, EventEngine};
 use porchlight::core::lifecycle::{PopupLife, Tick};
 use porchlight::core::misc::{parse_hotkey, History, HistoryEntry};
 use porchlight::core::model::{AlertType, Camera, ProtectEvent};
-use porchlight::core::placement::{self, place, PopupSlot, Rect};
+use porchlight::core::placement::{self, MoveOutcome, PopupSlot, Rect};
 use porchlight::core::rules::{match_rule, Action, Rule, StreamQuality};
-use porchlight::core::settings::{Settings, UpdateChannel, UpdateMode, WallWindow};
+use porchlight::core::settings::{Settings, UpdateChannel, UpdateMode};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub const VIEWER_BASE: u64 = 1 << 40;
-
-const M_ALL: u32 = 1;
-const M_WALL: u32 = 2;
+const M_CLOSE_WINDOWS: u32 = 2;
 const M_SNOOZE_15: u32 = 10;
 const M_SNOOZE_60: u32 = 11;
 const M_SNOOZE_FOREVER: u32 = 12;
@@ -32,19 +29,14 @@ const M_RESUME: u32 = 13;
 const M_HISTORY: u32 = 20;
 const M_DISMISS: u32 = 21;
 const M_SETTINGS: u32 = 22;
-const M_SAVE_LAYOUT: u32 = 23;
 const M_RECONNECT: u32 = 24;
 const M_UPDATE_NOW: u32 = 30;
 const M_CHECK_UPDATES: u32 = 31;
 const M_QUIT: u32 = 99;
-const M_WALL_CAM: u32 = 1000;
-const M_LAYOUT: u32 = 2000;
+const M_CAM: u32 = 1000;
 const M_LIVE_CAM: u32 = 3000;
 const M_VIEW: u32 = 4000;
-const M_VIEWER: u32 = 4100;
 
-pub const HK_ALL: i32 = 1;
-pub const HK_WALL: i32 = 2;
 pub const HK_DISMISS: i32 = 3;
 pub const HK_SNOOZE: i32 = 4;
 pub const HK_ANSWER: i32 = 5;
@@ -79,8 +71,8 @@ pub struct UpdateState {
 pub struct Args {
     pub demo: bool,
     pub after_update: Option<u32>,
-    pub reopen_wall: bool,
-    pub reopen_viewer: bool,
+    /// Cameras whose windows were open before an update.
+    pub reopen: Vec<String>,
 }
 
 pub struct App {
@@ -94,18 +86,18 @@ pub struct App {
     pub views: BTreeMap<u64, ViewRc>,
     next_id: u64,
     seq: u64,
-    /// camera -> alert or call popup
-    pub alert_views: HashMap<String, u64>,
-    pub wall_views: HashMap<String, u64>,
+    /// camera -> its window (one per camera)
+    pub cam_views: HashMap<String, u64>,
+    /// Windows stacked from the corner, in order (windows dragged out are not in it).
+    pub stack: Vec<u64>,
     cooldown: HashMap<String, u64>,
     pub snooze: Snooze,
     pub history: History,
-    pub viewer: Option<Viewer>,
     pub ring: Option<Ring>,
     pub talk: Option<(u64, Mic)>,
     pub mic_test: Option<Mic>,
     pub sound: Option<Sound>,
-    url_cache: HashMap<(String, bool), String>,
+    url_cache: HashMap<(String, StreamQuality), StreamPick>,
     pub settings_win: Option<crate::SettingsWindow>,
     pub history_win: Option<crate::HistoryWindow>,
     pub update: UpdateState,
@@ -120,9 +112,8 @@ pub struct App {
     pub demo: Option<crate::app::demo::Demo>,
     pub mic_devices: Vec<audio::Device>,
     pub speaker_devices: Vec<audio::Device>,
-    /// Camera window / viewer tile whose right-click menu is open.
+    /// Camera window whose right-click menu is open.
     menu_view: Option<u64>,
-    menu_tile: Option<usize>,
     fly_thumbs: HashMap<String, (std::rc::Rc<flyout::Thumb>, u64)>,
     fly_fetching: std::collections::HashSet<String>,
 }
@@ -159,12 +150,11 @@ impl App {
             views: BTreeMap::new(),
             next_id: 1,
             seq: 0,
-            alert_views: HashMap::new(),
-            wall_views: HashMap::new(),
+            cam_views: HashMap::new(),
+            stack: vec![],
             cooldown: HashMap::new(),
             snooze: Snooze::Off,
             history: History::new(200),
-            viewer: None,
             ring: None,
             talk: None,
             mic_test: None,
@@ -185,7 +175,6 @@ impl App {
             mic_devices: vec![],
             speaker_devices: vec![],
             menu_view: None,
-            menu_tile: None,
             fly_thumbs: HashMap::new(),
             fly_fetching: Default::default(),
         };
@@ -193,7 +182,7 @@ impl App {
             app.demo = Some(crate::app::demo::Demo::new());
             let cams = app.demo.as_ref().unwrap().cameras();
             app.on_client(ToUi::Cameras(cams));
-            app.on_client(ToUi::Status(ConnStatus::Connected { address: "demo".into(), api: "demo" }));
+            app.on_client(ToUi::Status(ConnStatus::Connected { address: "demo".into(), api: "demo API" }));
         }
         app.apply_hotkeys();
         app.refresh_work_areas();
@@ -225,8 +214,6 @@ impl App {
         let mut keys = vec![];
         let mut bad = vec![];
         for (id, text, label) in [
-            (HK_ALL, &hk.all_cameras, "All cameras"),
-            (HK_WALL, &hk.wall, "Wall"),
             (HK_DISMISS, &hk.dismiss, "Dismiss"),
             (HK_SNOOZE, &hk.snooze, "Snooze"),
             (HK_ANSWER, &hk.answer, "Answer"),
@@ -328,7 +315,6 @@ impl App {
                 }
             }
             Cmd::Update(m) => self.on_update(m),
-            Cmd::Viewer(v) => self.on_viewer(v),
             Cmd::Ui(a) => self.on_ui(a),
             Cmd::Tick => self.tick(),
         }
@@ -376,16 +362,9 @@ impl App {
                     }
                 }
                 self.url_cache.clear();
-                if self.args.reopen_wall || (self.settings.wall.open_at_start && self.wall_views.is_empty() && mono_ms() - self.started < 60_000) {
-                    self.args.reopen_wall = false;
-                    if self.wall_views.is_empty() {
-                        self.show_wall();
-                    }
-                }
-                if self.args.reopen_viewer {
-                    self.args.reopen_viewer = false;
-                    if self.viewer.is_none() {
-                        self.toggle_viewer();
+                for cam in std::mem::take(&mut self.args.reopen) {
+                    if !self.cam_views.contains_key(&cam) {
+                        self.open_live(&cam);
                     }
                 }
             }
@@ -424,7 +403,7 @@ impl App {
             AlertChange::Started { camera, types } => self.on_alert(&camera, &types, true),
             AlertChange::Updated { camera, types } => self.on_alert(&camera, &types, false),
             AlertChange::Ended { camera } => {
-                if let Some(&id) = self.alert_views.get(&camera) {
+                if let Some(&id) = self.cam_views.get(&camera) {
                     let now = mono_ms();
                     self.with_view(id, |v| {
                         if v.call.is_none() {
@@ -434,9 +413,6 @@ impl App {
                         }
                         v.invalidate();
                     });
-                }
-                if let Some(vw) = &mut self.viewer {
-                    vw.set_alerting(&camera, false, &[]);
                 }
             }
             AlertChange::Ring { camera } => self.on_ring(&camera),
@@ -475,25 +451,6 @@ impl App {
         );
     }
 
-    fn change_tile_volume(&mut self, i: usize, up: bool) {
-        let Some(cam) = self.viewer.as_ref().and_then(|v| v.tiles.get(i)).map(|t| t.camera_id.clone()) else { return };
-        let cur = self.settings.volumes.get(&cam).copied().unwrap_or(100);
-        let new = if up { (cur + 10).min(100) } else { cur.saturating_sub(10) };
-        if new == 100 {
-            self.settings.volumes.remove(&cam);
-        } else {
-            self.settings.volumes.insert(cam.clone(), new);
-        }
-        self.save();
-        if let Some(v) = &mut self.viewer {
-            if up && v.tiles.get(i).map(|t| t.surface.muted).unwrap_or(false) {
-                v.toggle_audio(i);
-            }
-            v.set_volume(&cam, new);
-            v.toast(i, &format!("Volume {new}%"));
-        }
-    }
-
     fn change_volume(&mut self, view: u64, up: bool) {
         let Some(cam) = self.with_view(view, |v| v.camera_id.clone()) else { return };
         let cur = self.settings.volumes.get(&cam).copied().unwrap_or(100);
@@ -514,9 +471,6 @@ impl App {
             }
             v.show_toast(&format!("Volume {new}%"), 1200);
         });
-        if let Some(vw) = &mut self.viewer {
-            vw.set_volume(&cam, new);
-        }
     }
 
     pub fn snapshot_folder(&self) -> std::path::PathBuf {
@@ -548,23 +502,15 @@ impl App {
             return;
         }
         let now = mono_ms();
-        // an open popup for this camera: refresh it
-        if let Some(&id) = self.alert_views.get(camera) {
-            self.with_view(id, |v| {
-                for t in &shown {
-                    if !v.chips.contains(t) {
-                        v.chips.push(*t);
-                    }
-                }
-                if v.call.is_none() {
-                    if let Some(l) = &mut v.life {
-                        l.event_active(now);
-                    }
-                }
-                v.invalidate();
-            });
-            self.history.add_types(camera, &shown);
-            self.refresh_history();
+        // the camera's window is open (permanent or from an earlier alert): mark it, no new window
+        if let Some(&id) = self.cam_views.get(camera) {
+            self.mark_alert(id, &rule, &shown, now);
+            if started {
+                self.add_history(camera, &shown, "Shown in its window");
+            } else {
+                self.history.add_types(camera, &shown);
+                self.refresh_history();
+            }
             return;
         }
         let name = self.camera_name(camera);
@@ -583,22 +529,6 @@ impl App {
         if self.cooldown.get(camera).map(|&t| now < t).unwrap_or(false) {
             return;
         }
-        if self.settings.popups.flash_wall_instead {
-            let on_wall = self.wall_views.get(camera).copied();
-            let in_viewer = self.viewer.as_ref().map(|v| v.has_camera(camera)).unwrap_or(false);
-            if on_wall.is_some() || in_viewer {
-                if let Some(id) = on_wall {
-                    self.with_view(id, |v| v.flash_until = now + 10_000);
-                }
-                if let Some(vw) = &mut self.viewer {
-                    vw.set_alerting(camera, true, &shown);
-                }
-                if started {
-                    self.add_history(camera, &shown, "Shown on wall");
-                }
-                return;
-            }
-        }
         match rule.action {
             Action::Toast => {
                 let what = shown.iter().map(|t| t.label()).collect::<Vec<_>>().join(", ");
@@ -609,51 +539,74 @@ impl App {
             }
             Action::Popup | Action::Call => {
                 if self.open_alert(camera, &rule, &shown).is_some() {
-                    self.add_history(camera, &shown, "Popup");
+                    self.add_history(camera, &shown, "Window");
                     self.play_chime(&rule);
                 } else {
-                    self.add_history(camera, &shown, "Not shown (5 pinned popups)");
+                    self.add_history(camera, &shown, "Not shown (5 busy alert windows)");
                 }
             }
             Action::Ignore => {}
         }
     }
 
+    /// An alert on a camera whose window is open: the light red bar, for the alert and its linger.
+    fn mark_alert(&mut self, id: u64, rule: &Rule, shown: &[AlertType], now: u64) {
+        self.with_view(id, |v| {
+            match &mut v.life {
+                Some(l) => {
+                    l.linger_ms = rule.linger_s as u64 * 1000;
+                    l.event_active(now);
+                }
+                None => {
+                    v.chips.clear();
+                    v.life = Some(PopupLife::new(now, rule.linger_s as u64 * 1000, rule.max_s as u64 * 1000, true));
+                }
+            }
+            for t in shown {
+                if !v.chips.contains(t) {
+                    v.chips.push(*t);
+                }
+            }
+            v.invalidate();
+        });
+    }
+
     fn play_chime(&mut self, rule: &Rule) {
         let path = match &rule.chime {
             Some(p) if !p.is_empty() => p.clone(),
-            _ if self.settings.popups.chime => audio::builtin_sound(false).display().to_string(),
+            _ if self.settings.windows.chime => audio::builtin_sound(false).display().to_string(),
             _ => return,
         };
         let dev = self.settings.doorbell.speaker_device.clone();
         self.sound = audio::play_sound(&path, 70, false, &audio::mpv_device_name(&dev)).ok();
     }
 
-    // ---------------------------------------------------------------- popups
+    // ---------------------------------------------------------------- camera windows
 
-    fn popup_slots(&self) -> Vec<PopupSlot> {
-        self.alert_views
-            .values()
-            .filter_map(|id| {
-                let v = self.views.get(id)?.try_borrow().ok()?;
-                Some(PopupSlot {
-                    id: *id,
-                    opened_seq: v.opened_seq,
-                    pinned: v.life.as_ref().map(|l| l.pinned).unwrap_or(false),
-                    busy: matches!(v.call, Some(CallState::Ringing { .. }) | Some(CallState::InCall { .. })),
-                })
+    /// Alert-opened windows, for the limit of five (windows the user opened do not count).
+    fn temp_slots(&self) -> Vec<PopupSlot> {
+        self.views
+            .iter()
+            .filter_map(|(id, rc)| {
+                let v = rc.try_borrow().ok()?;
+                if v.permanent {
+                    return None;
+                }
+                Some(PopupSlot { id: *id, opened_seq: v.opened_seq, pinned: false, busy: matches!(v.call, Some(CallState::Ringing { .. }) | Some(CallState::InCall { .. })) })
             })
             .collect()
     }
 
-    /// Size for a new popup of `camera`, in physical pixels at `scale`.
-    fn popup_size(&self, camera: &str, kind: Kind, scale: f32) -> (i32, i32) {
-        if let Some(&(w, h)) = self.settings.popups.sizes.get(camera) {
-            return (w, h);
-        }
-        let _ = kind;
+    /// The monitor the windows stack on, and its scale.
+    fn stack_monitor(&self) -> (Rect, f32) {
+        let mon = sys::monitor_for(&self.settings.windows.monitor);
+        (mon.work, sys::scale_at(mon.work))
+    }
+
+    /// Default size of `camera`'s window at `scale`: the set width (doorbells narrower, taller).
+    fn default_size(&self, camera: &str, scale: f32) -> (i32, i32) {
         let portrait = self.camera(camera).map(|c| c.is_portrait()).unwrap_or(false);
-        let w = (self.settings.popups.default_width as f32 * scale) as i32;
+        let w = (self.settings.windows.default_width as f32 * scale) as i32;
         if portrait {
             let w = (w as f32 * 0.62) as i32;
             (w, w * 4 / 3)
@@ -662,127 +615,168 @@ impl App {
         }
     }
 
-    fn new_view(&mut self, kind: Kind, camera: &str, r: Rect, topmost: bool, muted: bool, hd: bool) -> (u64, ViewRc) {
+    /// Lays the stacked windows out from the corner, in stack order. Windows that moved
+    /// slide to their new place (closing the gap a closed window left).
+    fn relayout_stack(&mut self, animate: bool) {
+        let (work, scale) = self.stack_monitor();
+        let gap = (self.settings.windows.gap as f32 * scale) as i32;
+        self.stack.retain(|id| self.views.contains_key(id));
+        let sizes: Vec<(i32, i32)> = self
+            .stack
+            .iter()
+            .map(|id| {
+                let v = self.views[id].borrow();
+                v.size.unwrap_or_else(|| self.default_size(&v.camera_id, scale))
+            })
+            .collect();
+        let rects = placement::stack_rects(work, self.settings.windows.corner, &sizes, gap);
+        for (id, r) in self.stack.clone().into_iter().zip(rects) {
+            self.with_view(id, |v| v.move_to(r, animate));
+        }
+        self.sync_win_rects();
+    }
+
+    /// After the corner, monitor or width changed in Settings.
+    pub fn restack_all(&mut self) {
+        self.relayout_stack(false);
+    }
+
+    fn sync_win_rects(&self) {
+        let rects: Vec<(isize, Rect)> = self.views.values().filter_map(|v| v.try_borrow().ok().map(|v| (v.hwnd.0 as isize, v.placed))).collect();
+        WIN_RECTS.with(|w| *w.borrow_mut() = rects);
+    }
+
+    /// Opens `camera`'s window at the end of the stack (it must not be open yet).
+    fn open_window(&mut self, camera: &str, permanent: bool, muted: bool, quality: StreamQuality) -> (u64, ViewRc) {
+        let (work, scale) = self.stack_monitor();
+        let (w, h) = self.default_size(camera, scale);
         let id = self.next_id;
         self.next_id += 1;
         self.seq += 1;
-        let mut v = View::new(id, kind, camera, &self.camera_name(camera));
+        let mut v = View::new(id, permanent, camera, &self.camera_name(camera));
         v.opened_seq = self.seq;
         v.portrait = self.camera(camera).map(|c| c.is_portrait()).unwrap_or(false);
         v.muted = muted;
-        v.hd = hd;
-        let rc = camview::create(v, r, topmost, kind == Kind::Wall);
+        v.quality = quality;
+        // created at its place in the stack (computed with it included), so it does not slide in
+        self.stack.push(id);
+        let mut sizes: Vec<(i32, i32)> = self.stack[..self.stack.len() - 1].iter().filter_map(|i| self.views.get(i)).map(|v| {
+            let v = v.borrow();
+            v.size.unwrap_or_else(|| self.default_size(&v.camera_id, scale))
+        }).collect();
+        sizes.push((w, h));
+        let gap = (self.settings.windows.gap as f32 * scale) as i32;
+        let r = *placement::stack_rects(work, self.settings.windows.corner, &sizes, gap).last().unwrap_or(&Rect::new(work.x, work.y, w, h));
+        let rc = camview::create(v, r, true);
         let vol = self.settings.volumes.get(camera).copied().unwrap_or(100);
         if let Some(s) = rc.borrow_mut().surface.as_mut() {
             s.set_volume(vol);
         }
         self.views.insert(id, rc.clone());
+        self.cam_views.insert(camera.to_string(), id);
+        // the others may have moved (a closed window's gap not closed yet): settle them
+        self.relayout_stack(true);
+        camview::show(&rc.borrow(), permanent);
+        self.request_stream(id, camera, quality);
         (id, rc)
     }
 
-    /// Opens an alert (or call) popup. None if 5 pinned/busy popups leave no room.
+    /// Opens an alert (or call) window. None if five busy alert windows leave no room.
     fn open_alert(&mut self, camera: &str, rule: &Rule, types: &[AlertType]) -> Option<u64> {
-        self.open_popup(camera, Kind::Alert, rule.stream == StreamQuality::High, !rule.start_unmuted, rule.linger_s, rule.max_s, true, types)
+        self.open_temp(camera, !rule.start_unmuted, rule.linger_s, rule.max_s, true, types)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn open_popup(&mut self, camera: &str, kind: Kind, hd: bool, muted: bool, linger_s: u32, max_s: u32, active: bool, types: &[AlertType]) -> Option<u64> {
-        match placement::evict_for_new(&self.popup_slots()) {
+    fn open_temp(&mut self, camera: &str, muted: bool, linger_s: u32, max_s: u32, active: bool, types: &[AlertType]) -> Option<u64> {
+        match placement::evict_for_new(&self.temp_slots()) {
             Ok(Some(old)) => self.close_view(old),
             Ok(None) => {}
             Err(()) => return None,
         }
-        let mon = sys::monitor_for(&self.settings.popups.monitor);
-        let scale = sys::scale_at(mon.work);
-        let (w, h) = self.popup_size(camera, kind, scale);
-        let existing: Vec<Rect> = self.alert_views.values().filter_map(|id| self.views.get(id)).filter_map(|v| v.try_borrow().ok().map(|v| v.rect())).collect();
-        let gap = (self.settings.popups.gap as f32 * scale) as i32;
-        let r = place(mon.work, &existing, w, h, gap);
-        let (id, rc) = self.new_view(kind, camera, r, true, muted, hd);
+        let (id, rc) = self.open_window(camera, false, muted, StreamQuality::Medium);
         let now = mono_ms();
         {
             let mut v = rc.borrow_mut();
             v.chips = types.to_vec();
             v.life = Some(PopupLife::new(now, linger_s as u64 * 1000, max_s as u64 * 1000, active));
-            v.user_sized = self.settings.popups.sizes.contains_key(camera);
+            v.invalidate();
         }
-        camview::show(&rc.borrow(), false);
-        self.alert_views.insert(camera.to_string(), id);
-        self.request_stream(id, camera, hd);
         Some(id)
     }
 
-    /// Opens a camera live on request (history click, notification click): its camera window,
-    /// or brings an open alert or camera window to the front.
+    /// Opens a camera on request (tray panel, menus, history, notification click): a permanent
+    /// window, or the camera's open window brought to the front (and kept, if an alert opened it).
     pub fn open_live(&mut self, camera: &str) {
-        let open = self.alert_views.get(camera).or_else(|| self.wall_views.get(camera)).copied();
-        if let Some(id) = open {
-            self.with_view(id, |v| unsafe {
-                use windows::Win32::UI::WindowsAndMessaging::*;
-                if IsIconic(v.hwnd).as_bool() {
-                    let _ = ShowWindow(v.hwnd, SW_RESTORE);
-                }
-                let _ = SetWindowPos(v.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                if !v.on_top {
-                    let _ = SetWindowPos(v.hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        if self.camera(camera).is_none() {
+            return;
+        }
+        if let Some(&id) = self.cam_views.get(camera) {
+            self.with_view(id, |v| {
+                v.make_permanent();
+                unsafe {
+                    use windows::Win32::UI::WindowsAndMessaging::*;
+                    let _ = SetWindowPos(v.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    if !v.on_top {
+                        let _ = SetWindowPos(v.hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    }
                 }
             });
             return;
         }
-        self.toggle_wall_camera(camera);
+        self.open_window(camera, true, true, StreamQuality::Medium);
     }
 
-    pub fn request_stream(&mut self, view: u64, camera: &str, hd: bool) {
+    /// Opens the camera's window, or closes it when it is open.
+    pub fn toggle_camera(&mut self, camera: &str) {
+        match self.cam_views.get(camera).copied() {
+            Some(id) => self.close_view(id),
+            None => self.open_live(camera),
+        }
+    }
+
+    pub fn request_stream(&mut self, view: u64, camera: &str, quality: StreamQuality) {
         if let Some(d) = &self.demo {
-            let url = d.stream_url(camera, hd);
-            self.on_stream_url(view, Ok(url));
+            let url = d.stream_url(camera, quality);
+            let pick = StreamPick { quality, url, available: StreamQuality::ALL.to_vec(), camera: String::new(), asked: quality };
+            self.on_stream_url(view, Ok(pick));
             return;
         }
-        if let Some(u) = self.url_cache.get(&(camera.to_string(), hd)) {
-            let u = u.clone();
-            self.on_stream_url(view, Ok(u));
+        if let Some(p) = self.url_cache.get(&(camera.to_string(), quality)) {
+            let p = p.clone();
+            self.on_stream_url(view, Ok(p));
             return;
         }
         let cam = camera.to_string();
         let cam2 = cam.clone();
         self.client.with_session(
-            move |s| async move { s.stream_url(&cam, hd).await },
+            move |s| async move { s.stream_url(&cam, quality).await },
             move |r| {
                 let r = r.map_err(|e| format!("{e:#}"));
-                if let Ok(u) = &r {
-                    log::debug!("stream for {cam2} ({}): {}", if hd { "high" } else { "low" }, u.split('/').take(3).collect::<Vec<_>>().join("/"));
+                if let Ok(p) = &r {
+                    log::debug!("stream for {cam2} ({} asked, {} given): {}", quality.key(), p.quality.key(), p.url.split('/').take(3).collect::<Vec<_>>().join("/"));
                 }
-                post(Cmd::StreamUrl { view, url: r.map(|u| format!("{u}\u{1}{cam2}\u{1}{hd}")) })
+                post(Cmd::StreamUrl { view, url: r.map(|mut p| {
+                    p.camera = cam2;
+                    p.asked = quality;
+                    p
+                }) })
             },
         );
     }
 
-    fn on_stream_url(&mut self, view: u64, url: Result<String, String>) {
+    fn on_stream_url(&mut self, view: u64, url: Result<StreamPick, String>) {
         if let Err(e) = &url {
             log::warn!("stream for view {view}: {e}");
         }
-        // URLs from the network carry camera and quality for the cache
-        let url = url.map(|u| {
-            let mut parts = u.split('\u{1}');
-            let url = parts.next().unwrap_or("").to_string();
-            if let (Some(cam), Some(hd)) = (parts.next(), parts.next()) {
-                self.url_cache.insert((cam.to_string(), hd == "true"), url.clone());
+        if let Ok(p) = &url {
+            if !p.camera.is_empty() {
+                self.url_cache.insert((p.camera.clone(), p.asked), p.clone());
             }
-            url
-        });
-        if view >= VIEWER_BASE {
-            let i = (view - VIEWER_BASE) as usize;
-            if let Some(vw) = &mut self.viewer {
-                match url {
-                    Ok(u) => vw.play(i, &u),
-                    Err(e) => vw.set_notice(i, Some(e)),
-                }
-            }
-            return;
         }
         self.with_view(view, |v| match url {
-            Ok(u) => {
-                v.play(&u);
+            Ok(p) => {
+                v.quality = p.quality;
+                v.qualities = p.available.clone();
+                v.play(&p.url);
             }
             Err(e) => v.set_notice(Some(e)),
         });
@@ -790,15 +784,12 @@ impl App {
 
     pub fn close_view(&mut self, id: u64) {
         let Some(rc) = self.views.remove(&id) else { return };
-        let (camera, kind) = {
+        let (camera, permanent) = {
             let v = rc.borrow();
-            (v.camera_id.clone(), v.kind)
+            (v.camera_id.clone(), v.permanent)
         };
-        if self.alert_views.get(&camera) == Some(&id) {
-            self.alert_views.remove(&camera);
-        }
-        if self.wall_views.get(&camera) == Some(&id) {
-            self.wall_views.remove(&camera);
+        if self.cam_views.get(&camera) == Some(&id) {
+            self.cam_views.remove(&camera);
         }
         if self.ring.as_ref().map(|r| r.view == id).unwrap_or(false) {
             self.ring = None;
@@ -806,7 +797,7 @@ impl App {
         if self.talk.as_ref().map(|t| t.0 == id).unwrap_or(false) {
             self.talk = None;
         }
-        if kind != Kind::Wall {
+        if !permanent {
             let cd = self
                 .settings
                 .rules
@@ -819,47 +810,103 @@ impl App {
             }
         }
         camview::destroy(&rc);
-        self.sync_wall_rects();
+        let stacked = self.stack.contains(&id);
+        self.stack.retain(|&i| i != id);
+        if stacked {
+            // the windows above (or below) slide in to close the gap
+            self.relayout_stack(true);
+        } else {
+            self.sync_win_rects();
+        }
     }
 
+    /// Closes the windows alerts opened (not calls in progress, not windows the user kept).
     pub fn dismiss_all(&mut self) {
-        let ids: Vec<u64> = self.alert_views.values().copied().collect();
+        let ids: Vec<u64> = self.views.keys().copied().collect();
         for id in ids {
-            let busy = self.with_view(id, |v| matches!(v.call, Some(CallState::InCall { .. }))).unwrap_or(false);
-            if !busy {
+            let temp = self.with_view(id, |v| !v.permanent && !matches!(v.call, Some(CallState::InCall { .. }))).unwrap_or(false);
+            if temp {
                 self.close_view(id);
             }
         }
     }
 
-    fn toggle_hd(&mut self, id: u64) {
-        let Some((camera, hd)) = self.with_view(id, |v| {
-            v.hd = !v.hd;
-            v.set_notice(Some("Switching stream...".into()));
-            v.invalidate();
-            (v.camera_id.clone(), v.hd)
+    pub fn close_all_windows(&mut self) {
+        let ids: Vec<u64> = self.views.keys().copied().collect();
+        for id in ids {
+            let in_call = self.with_view(id, |v| matches!(v.call, Some(CallState::InCall { .. }))).unwrap_or(false);
+            if !in_call {
+                self.close_view(id);
+            }
+        }
+    }
+
+    /// The quality button: Low, Medium, High in turn (only those the camera offers).
+    fn cycle_quality(&mut self, id: u64) {
+        let Some((camera, q)) = self.with_view(id, |v| {
+            let avail = if v.qualities.is_empty() { StreamQuality::ALL.to_vec() } else { v.qualities.clone() };
+            let q = v.quality.next_in(&avail);
+            (v.camera_id.clone(), q)
         }) else {
             return;
         };
-        self.request_stream(id, &camera, hd);
-        if let Some(c) = self.settings.wall.current.iter_mut().find(|w| w.camera == camera) {
-            if self.wall_views.get(&camera) == Some(&id) {
-                c.hd = hd;
-                self.save();
+        self.set_quality(id, &camera, q);
+    }
+
+    fn set_quality(&mut self, id: u64, camera: &str, q: StreamQuality) {
+        let changed = self
+            .with_view(id, |v| {
+                if v.quality == q {
+                    return false;
+                }
+                v.quality = q;
+                v.show_toast(&format!("{} quality", q.label()), 1500);
+                v.set_notice(Some("Switching stream...".into()));
+                true
+            })
+            .unwrap_or(false);
+        if changed {
+            self.request_stream(id, camera, q);
+        }
+    }
+
+    /// Full screen plays High (when the camera offers it); leaving it goes back.
+    fn toggle_fullscreen(&mut self, id: u64) {
+        let Some((camera, entering, q, back)) = self.with_view(id, |v| {
+            let entering = v.fullscreen.is_none();
+            v.toggle_fullscreen();
+            let back = if entering {
+                v.fs_quality = Some(v.quality);
+                None
+            } else {
+                v.fs_quality.take()
+            };
+            (v.camera_id.clone(), entering, v.quality, back)
+        }) else {
+            return;
+        };
+        if entering {
+            let high_ok = self.with_view(id, |v| v.qualities.is_empty() || v.qualities.contains(&StreamQuality::High)).unwrap_or(false);
+            if q != StreamQuality::High && high_ok {
+                self.set_quality(id, &camera, StreamQuality::High);
+            }
+        } else {
+            if let Some(b) = back {
+                self.set_quality(id, &camera, b);
+            }
+            if self.stack.contains(&id) {
+                self.relayout_stack(false);
             }
         }
     }
 
     fn on_button(&mut self, id: u64, btn: Btn) {
-        let now = mono_ms();
         match btn {
             Btn::Pin => {
+                // keep an alert's window: it stays after the alert
                 self.with_view(id, |v| {
-                    if let Some(l) = &mut v.life {
-                        let p = !l.pinned;
-                        l.set_pinned(p, now);
-                    }
-                    v.invalidate();
+                    v.make_permanent();
+                    v.show_toast("Kept open", 1500);
                 });
             }
             Btn::Mute => {
@@ -868,7 +915,7 @@ impl App {
                     v.set_muted(m);
                 });
             }
-            Btn::Hd => self.toggle_hd(id),
+            Btn::Hd => self.cycle_quality(id),
             Btn::Open => {
                 let cam = self.with_view(id, |v| v.camera_id.clone()).unwrap_or_default();
                 if let Some(s) = self.client.current() {
@@ -881,18 +928,14 @@ impl App {
                 let in_call = self.with_view(id, |v| v.call.clone()).flatten();
                 match in_call {
                     Some(CallState::InCall { .. }) => {
-                        self.hang_up(id, true);
+                        self.hang_up(id, false);
+                        self.close_view(id);
                     }
-                    Some(CallState::Ringing { .. }) => self.ignore_ring(id),
-                    _ => {
-                        let wall = self.with_view(id, |v| v.kind == Kind::Wall).unwrap_or(false);
-                        if wall {
-                            let cam = self.with_view(id, |v| v.camera_id.clone()).unwrap_or_default();
-                            self.settings.wall.current.retain(|w| w.camera != cam);
-                            self.save();
-                        }
-                        self.close_view(id)
+                    Some(CallState::Ringing { .. }) => {
+                        self.ignore_ring(id);
+                        self.close_view(id);
                     }
+                    _ => self.close_view(id),
                 }
             }
             Btn::Answer => self.answer(id),
@@ -913,20 +956,12 @@ impl App {
             Btn::Talk => {}
             Btn::HangUp => self.hang_up(id, self.settings.doorbell.close_on_hang_up),
             Btn::Snapshot => self.snapshot_view(id),
-            Btn::FullScreen => {
-                self.with_view(id, |v| v.toggle_fullscreen());
-            }
+            Btn::FullScreen => self.toggle_fullscreen(id),
             Btn::OnTop => {
-                if let Some((cam, on)) = self.with_view(id, |v| {
+                self.with_view(id, |v| {
                     let on = !v.on_top;
                     v.set_on_top(on);
-                    (v.camera_id.clone(), on)
-                }) {
-                    if let Some(w) = self.settings.wall.current.iter_mut().find(|w| w.camera == cam) {
-                        w.on_top = on;
-                        self.save();
-                    }
-                }
+                });
             }
             Btn::ZoomReset => {
                 self.with_view(id, |v| {
@@ -936,7 +971,6 @@ impl App {
                     v.invalidate();
                 });
             }
-            Btn::PopOut | Btn::Back | Btn::Minimize | Btn::Cycle => {}
         }
     }
 
@@ -957,35 +991,26 @@ impl App {
         }
     }
 
-    fn snapshot_tile(&mut self, i: usize) {
-        let dir = self.snap_dir();
-        let Some(v) = &mut self.viewer else { return };
-        let r = v.tiles.get(i).map(|t| t.surface.snapshot(&dir));
-        match r {
-            Some(Ok(path)) => {
-                log::info!("snapshot saved: {}", path.display());
-                crate::app::surface::copy_picture_async(path);
-                v.toast(i, "Snapshot saved and copied");
-            }
-            Some(Err(e)) => v.toast(i, &format!("No snapshot: {e}")),
-            None => {}
-        }
-    }
-
     /// Right-click menu of a camera window.
     fn show_view_menu(&mut self, id: u64) {
-        let Some((kind, muted, hd, on_top, pinned, fs, zoomed)) = self.with_view(id, |v| {
-            (v.kind, v.muted, v.hd, v.on_top, v.life.as_ref().map(|l| l.pinned).unwrap_or(false), v.fullscreen.is_some(), v.surface.as_ref().map(|s| s.zoom.is_zoomed()).unwrap_or(false))
+        let Some((permanent, muted, quality, qualities, on_top, fs, zoomed)) = self.with_view(id, |v| {
+            (v.permanent, v.muted, v.quality, v.qualities.clone(), v.on_top, v.fullscreen.is_some(), v.surface.as_ref().map(|s| s.zoom.is_zoomed()).unwrap_or(false))
         }) else {
             return;
         };
         let it = |id: u32, text: &str, checked: bool| MenuItem::Item { id, text: text.into(), enabled: true, checked, bold: false };
-        let mut items = vec![
-            it(M_VIEW + 0, "Take snapshot\tS", false),
+        let q_items: Vec<MenuItem> = StreamQuality::ALL
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(k, q)| MenuItem::Item { id: M_VIEW + 20 + k as u32, text: q.label().into(), enabled: qualities.is_empty() || qualities.contains(q), checked: *q == quality, bold: false })
+            .collect();
+        let items = vec![
+            it(M_VIEW, "Take snapshot\tS", false),
             it(M_VIEW + 1, "Full screen\tF", fs),
             it(M_VIEW + 2, "Sound\tM", !muted),
-            it(M_VIEW + 3, "High quality\tH", hd),
-            if kind == Kind::Wall { it(M_VIEW + 4, "Always on top\tT", on_top) } else { it(M_VIEW + 5, "Keep open\tP", pinned) },
+            MenuItem::Sub { text: format!("Quality: {}\tH", quality.label()), items: q_items },
+            if permanent { it(M_VIEW + 4, "Always on top\tT", on_top) } else { it(M_VIEW + 5, "Keep open\tP", false) },
             MenuItem::Item { id: M_VIEW + 6, text: "Reset zoom\t0".into(), enabled: zoomed, checked: false, bold: false },
             MenuItem::Sep,
             it(M_VIEW + 7, "Open in UniFi Protect", false),
@@ -993,9 +1018,6 @@ impl App {
             MenuItem::Sep,
             it(M_VIEW + 9, "Close\tCtrl+W", false),
         ];
-        if kind != Kind::Wall {
-            items.insert(10, it(M_VIEW + 10, "Keep as a camera window", false));
-        }
         self.menu_view = Some(id);
         tray::show_menu(items);
     }
@@ -1006,7 +1028,6 @@ impl App {
             0 => Btn::Snapshot,
             1 => Btn::FullScreen,
             2 => Btn::Mute,
-            3 => Btn::Hd,
             4 => Btn::OnTop,
             5 => Btn::Pin,
             6 => Btn::ZoomReset,
@@ -1016,10 +1037,10 @@ impl App {
                 return;
             }
             9 => Btn::Close,
-            10 => {
+            20..=22 => {
+                let q = StreamQuality::ALL[2 - (n - 20) as usize];
                 if let Some(cam) = self.with_view(id, |v| v.camera_id.clone()) {
-                    self.close_view(id);
-                    self.toggle_wall_camera(&cam);
+                    self.set_quality(id, &cam, q);
                 }
                 return;
             }
@@ -1028,36 +1049,32 @@ impl App {
         self.on_button(id, btn);
     }
 
+    /// The user moved or resized a window. Moving takes it out of the stack (it stays where it
+    /// was put); resizing keeps that size until it closes. Either way it is kept open.
     fn on_moved(&mut self, id: u64) {
-        let Some((kind, camera, r, fs)) = self.with_view(id, |v| (v.kind, v.camera_id.clone(), v.rect(), v.fullscreen.is_some())) else { return };
+        let Some((before, after, fs, floating)) = self.with_view(id, |v| (v.placed, v.rect(), v.fullscreen.is_some(), v.floating)) else { return };
         if fs {
             return;
         }
-        match kind {
-            Kind::Alert | Kind::Call => {
-                let default = self.popup_size(&camera, kind, sys::scale_at(r));
-                if (r.w, r.h) != default || self.settings.popups.sizes.contains_key(&camera) {
-                    if (r.w, r.h) != default {
-                        self.settings.popups.sizes.insert(camera, (r.w, r.h));
-                        self.save();
-                    }
-                }
-            }
-            Kind::Wall => {
-                let (hd, on_top) = self.with_view(id, |v| (v.hd, v.on_top)).unwrap_or((false, true));
-                match self.settings.wall.current.iter_mut().find(|w| w.camera == camera) {
-                    Some(w) => {
-                        w.x = r.x;
-                        w.y = r.y;
-                        w.w = r.w;
-                        w.h = r.h;
-                    }
-                    None => self.settings.wall.current.push(WallWindow { camera, x: r.x, y: r.y, w: r.w, h: r.h, hd, on_top }),
-                }
-                self.save();
-                self.sync_wall_rects();
-            }
+        let tol = (6.0 * sys::scale_at(after)) as i32;
+        let outcome = placement::classify_move(before, after, tol);
+        if outcome == MoveOutcome::Unchanged {
+            return;
         }
+        self.with_view(id, |v| {
+            v.placed = after;
+            v.make_permanent();
+            if outcome == MoveOutcome::Resized {
+                v.size = Some((after.w, after.h));
+            } else {
+                v.floating = true;
+            }
+        });
+        if outcome == MoveOutcome::DraggedOut && !floating {
+            self.stack.retain(|&i| i != id);
+        }
+        // a resize keeps its place in the stack; a drag out leaves a gap to close
+        self.relayout_stack(true);
     }
 
     // ---------------------------------------------------------------- doorbell
@@ -1080,7 +1097,7 @@ impl App {
             Action::Popup | Action::Toast => {
                 // ring handled like any other alert: a short event
                 self.on_alert(camera, &types, true);
-                if let Some(&id) = self.alert_views.get(camera) {
+                if let Some(&id) = self.cam_views.get(camera) {
                     self.with_view(id, |v| {
                         if let Some(l) = &mut v.life {
                             l.event_ended(now);
@@ -1099,22 +1116,28 @@ impl App {
             self.add_history(camera, &[AlertType::DoorbellRing], "Missed (quiet hours)");
             return;
         }
-        if let Some(&id) = self.alert_views.get(camera) {
-            let busy = self.with_view(id, |v| v.call.is_some()).unwrap_or(false);
-            if busy {
-                return;
+        // the doorbell's window is open: it becomes the call; else a window opens for it
+        let id = match self.cam_views.get(camera).copied() {
+            Some(id) => {
+                let busy = self.with_view(id, |v| v.call.is_some()).unwrap_or(false);
+                if busy {
+                    return;
+                }
+                id
             }
-            self.close_view(id);
-        }
-        let Some(id) = self.open_popup(camera, Kind::Call, rule.stream == StreamQuality::High, true, rule.linger_s, 0, false, &[AlertType::DoorbellRing]) else {
-            self.add_history(camera, &[AlertType::DoorbellRing], "Missed (no room)");
-            return;
+            None => {
+                let Some(id) = self.open_temp(camera, true, rule.linger_s, 0, false, &[AlertType::DoorbellRing]) else {
+                    self.add_history(camera, &[AlertType::DoorbellRing], "Missed (no room)");
+                    return;
+                };
+                self.with_view(id, |v| v.ring_opened = true);
+                id
+            }
         };
         self.with_view(id, |v| {
             v.call = Some(CallState::Ringing { since: now });
-            if let Some(l) = &mut v.life {
-                l.set_pinned(true, now);
-            }
+            v.chips = vec![AlertType::DoorbellRing];
+            v.life = Some(PopupLife::new(now, rule.linger_s as u64 * 1000, 0, false));
             v.invalidate();
         });
         let db = &self.settings.doorbell;
@@ -1188,320 +1211,44 @@ impl App {
         }
     }
 
+    /// Declined: a window the ring opened closes; a window that was already open goes back to
+    /// the live picture (its alert bar lingers).
     fn ignore_ring(&mut self, id: u64) {
         if let Some(cam) = self.end_ring(id) {
             self.history.set_latest_outcome(&cam, "Ignored");
             self.refresh_history();
         }
-        self.close_view(id);
+        let close = self.with_view(id, |v| v.ring_opened && !v.permanent).unwrap_or(false);
+        if close {
+            self.close_view(id);
+        } else {
+            self.end_call(id);
+        }
+    }
+
+    fn end_call(&mut self, id: u64) {
+        let now = mono_ms();
+        self.with_view(id, |v| {
+            v.call = None;
+            v.ring_opened = false;
+            v.set_muted(true);
+            if let Some(l) = &mut v.life {
+                l.event_ended(now);
+            }
+            v.invalidate();
+        });
     }
 
     fn hang_up(&mut self, id: u64, close: bool) {
         if self.talk.as_ref().map(|t| t.0 == id).unwrap_or(false) {
             self.talk = None;
         }
-        let now = mono_ms();
-        self.with_view(id, |v| {
-            v.call = Some(CallState::Ended);
-            v.set_muted(true);
-            if let Some(l) = &mut v.life {
-                l.set_pinned(false, now);
-                l.event_ended(now);
-            }
-            v.invalidate();
-        });
+        let close = close && self.with_view(id, |v| !v.permanent).unwrap_or(false);
         if close {
             self.close_view(id);
-        }
-    }
-
-    // ---------------------------------------------------------------- wall
-
-    fn sync_wall_rects(&self) {
-        let rects: Vec<(isize, Rect)> = self
-            .wall_views
-            .values()
-            .filter_map(|id| self.views.get(id))
-            .filter_map(|v| v.try_borrow().ok().map(|v| (v.hwnd.0 as isize, v.rect())))
-            .collect();
-        WALL_RECTS.with(|w| *w.borrow_mut() = rects);
-    }
-
-    fn open_wall_tile(&mut self, w: &WallWindow) {
-        if self.wall_views.contains_key(&w.camera) || self.camera(&w.camera).is_none() {
-            return;
-        }
-        let mon = sys::monitor_for(&self.settings.popups.monitor);
-        let r = if w.w > 100 && w.h > 80 {
-            let all = sys::monitors();
-            let r = Rect::new(w.x, w.y, w.w, w.h);
-            match all.iter().find(|m| m.work.intersects(&r)) {
-                Some(m) => placement::clamp_into(r, m.work),
-                None => placement::clamp_into(r, mon.work),
-            }
         } else {
-            let scale = sys::scale_at(mon.work);
-            let portrait = self.camera(&w.camera).map(|c| c.is_portrait()).unwrap_or(false);
-            let (tw, th) = if portrait {
-                let tw = (270.0 * scale) as i32;
-                (tw, tw * 4 / 3)
-            } else {
-                let tw = (440.0 * scale) as i32;
-                (tw, tw * 9 / 16)
-            };
-            // fill from the top-left so the wall does not sit where popups open: place() fills
-            // from the bottom-right, so mirror the screen, place, and mirror back
-            let wk = mon.work;
-            let mirror = |r: Rect| Rect::new(wk.x + (wk.right() - r.right()), wk.y + (wk.bottom() - r.bottom()), r.w, r.h);
-            let existing: Vec<Rect> = self.wall_views.values().filter_map(|id| self.views.get(id)).filter_map(|v| v.try_borrow().ok().map(|v| mirror(v.rect()))).collect();
-            let p = place(wk, &existing, tw, th, 6);
-            Rect::new(mon.work.x + (mon.work.right() - p.right()), mon.work.y + (mon.work.bottom() - p.bottom()), p.w, p.h)
-        };
-        let (id, rc) = self.new_view(Kind::Wall, &w.camera, r, w.on_top, true, w.hd);
-        camview::show(&rc.borrow(), false);
-        self.wall_views.insert(w.camera.clone(), id);
-        self.request_stream(id, &w.camera, w.hd);
-        if !self.settings.wall.current.iter().any(|c| c.camera == w.camera) {
-            let rr = rc.borrow().rect();
-            self.settings.wall.current.push(WallWindow { camera: w.camera.clone(), x: rr.x, y: rr.y, w: rr.w, h: rr.h, hd: w.hd, on_top: w.on_top });
-            self.save();
+            self.end_call(id);
         }
-        self.sync_wall_rects();
-    }
-
-    pub fn toggle_wall_camera(&mut self, camera: &str) {
-        if let Some(&id) = self.wall_views.get(camera) {
-            self.settings.wall.current.retain(|w| w.camera != camera);
-            self.save();
-            self.close_view(id);
-        } else {
-            let w = self.settings.wall.current.iter().find(|w| w.camera == camera).cloned().unwrap_or(WallWindow { camera: camera.into(), ..Default::default() });
-            self.open_wall_tile(&w);
-        }
-    }
-
-    pub fn show_wall(&mut self) {
-        let list = self.settings.wall.current.clone();
-        if list.is_empty() {
-            if let Some(l) = self.settings.wall.layouts.first() {
-                self.settings.wall.current = l.windows.clone();
-                return self.show_wall_list(l.windows.clone());
-            }
-            tray::notify("Camera wall is empty", "Click cameras in the tray panel (left-click the tray icon) to open them.");
-            return;
-        }
-        self.show_wall_list(list);
-    }
-
-    fn show_wall_list(&mut self, list: Vec<WallWindow>) {
-        for w in list {
-            self.open_wall_tile(&w);
-        }
-    }
-
-    pub fn hide_wall(&mut self) {
-        let ids: Vec<u64> = self.wall_views.values().copied().collect();
-        for id in ids {
-            self.close_view(id);
-        }
-    }
-
-    pub fn restore_layout(&mut self, i: usize) {
-        let Some(l) = self.settings.wall.layouts.get(i).cloned() else { return };
-        self.hide_wall();
-        self.settings.wall.current = l.windows.clone();
-        self.save();
-        self.show_wall_list(l.windows);
-    }
-
-    // ---------------------------------------------------------------- all-camera viewer
-
-    pub fn toggle_viewer(&mut self) {
-        if let Some(v) = self.viewer.take() {
-            self.settings.wall.viewer_rect = {
-                let r = v.window_rect();
-                (r.x, r.y, r.w, r.h)
-            };
-            self.save();
-            v.close();
-            return;
-        }
-        if self.cameras.is_empty() {
-            tray::notify("No cameras yet", "Porchlight is not connected to the console.");
-            return;
-        }
-        let mut cams: Vec<&Camera> = self.cameras.iter().filter(|c| c.connected).collect();
-        let order = &self.settings.wall.viewer_order;
-        cams.sort_by_key(|c| (c.is_portrait(), order.iter().position(|o| o == &c.id).unwrap_or(usize::MAX), c.name.to_lowercase()));
-        let list: Vec<(String, String, bool)> = cams.iter().map(|c| (c.id.clone(), c.name.clone(), c.is_portrait())).collect();
-        let (x, y, w, h) = self.settings.wall.viewer_rect;
-        let r = if w > 0 { Some(Rect::new(x, y, w, h)) } else { None };
-        let viewer = Viewer::open(&list, r, self.settings.wall.viewer_on_top);
-        let mut viewer = viewer;
-        for (cam, vol) in &self.settings.volumes {
-            viewer.set_volume(cam, *vol);
-        }
-        self.viewer = Some(viewer);
-        for (i, (id, _, _)) in list.iter().enumerate() {
-            self.request_stream(VIEWER_BASE + i as u64, id, false);
-        }
-        // mark cameras that are alerting right now
-        let active: Vec<String> = list.iter().filter(|(id, _, _)| self.engine.is_active(id)).map(|(id, _, _)| id.clone()).collect();
-        if let Some(v) = &mut self.viewer {
-            for a in active {
-                v.set_alerting(&a, true, &[]);
-            }
-        }
-    }
-
-    fn on_viewer(&mut self, c: ViewerCmd) {
-        if self.viewer.is_none() {
-            return;
-        }
-        match c {
-            ViewerCmd::Closed => self.toggle_viewer(),
-            ViewerCmd::Button(_, Btn::Close) => self.toggle_viewer(),
-            ViewerCmd::Button(i, Btn::Snapshot) => self.snapshot_tile(i),
-            ViewerCmd::Button(i, Btn::PopOut) => {
-                if let Some(cam) = self.viewer.as_ref().and_then(|v| v.tiles.get(i)).map(|t| t.camera_id.clone()) {
-                    self.open_live(&cam);
-                }
-            }
-            ViewerCmd::Button(_, Btn::OnTop) => {
-                let Some(v) = &mut self.viewer else { return };
-                let on = !v.on_top;
-                v.set_on_top(on);
-                self.settings.wall.viewer_on_top = on;
-                self.save();
-            }
-            ViewerCmd::Menu(i) => self.show_viewer_menu(i),
-            ViewerCmd::Key(k) => self.on_viewer_key(k),
-            other => {
-                let Some(v) = &mut self.viewer else { return };
-                match other {
-                    ViewerCmd::Click(i) => v.click(i),
-                    ViewerCmd::DoubleClick(i) => {
-                        if v.enlarged != Some(i) {
-                            v.enlarge(Some(i));
-                        }
-                        v.toggle_fullscreen();
-                    }
-                    ViewerCmd::Button(i, b) => match b {
-                        Btn::FullScreen => v.toggle_fullscreen(),
-                        Btn::Minimize => unsafe {
-                            let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(v.hwnd, windows::Win32::UI::WindowsAndMessaging::SW_MINIMIZE);
-                        },
-                        Btn::Cycle => v.toggle_cycle(),
-                        Btn::Back => v.enlarge(None),
-                        Btn::Mute => v.toggle_audio(i),
-                        Btn::ZoomReset => v.reset_zoom(i),
-                        _ => {}
-                    },
-                    ViewerCmd::Zoom(i, f, x, y) => v.zoom(i, f, x, y),
-                    ViewerCmd::Pan(i, dx, dy) => v.pan(i, dx, dy),
-                    ViewerCmd::Hover => v.hover_tick(),
-                    ViewerCmd::Relayout => v.layout(),
-                    ViewerCmd::Mpv(i) => v.mpv_events(i),
-                    _ => {}
-                }
-                crate::app::viewer::sync_zoomed(v);
-            }
-        }
-    }
-
-    fn on_viewer_key(&mut self, k: u32) {
-        use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
-        let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
-        let Some(v) = &mut self.viewer else { return };
-        let focus = v.focus_tile();
-        match k {
-            0x31..=0x39 => v.enlarge(Some((k - 0x31) as usize)),
-            0x61..=0x69 => v.enlarge(Some((k - 0x61) as usize)),
-            0x30 | 0x60 => v.enlarge(None),
-            0x25 => v.step(-1),
-            0x27 => v.step(1),
-            0x26 | 0x28 => {
-                if let Some(i) = focus {
-                    return self.change_tile_volume(i, k == 0x26);
-                }
-            }
-            0x1B => {
-                if v.fullscreen.is_some() {
-                    v.toggle_fullscreen();
-                } else if let Some(i) = v.enlarged.filter(|&i| v.tiles.get(i).map(|t| t.surface.zoom.is_zoomed()).unwrap_or(false)) {
-                    v.reset_zoom(i);
-                } else if v.enlarged.is_some() {
-                    v.enlarge(None);
-                }
-            }
-            0x7A | 0x46 | 0x0D => v.toggle_fullscreen(),
-            0x43 if !ctrl => v.toggle_cycle(),
-            0x54 => return self.on_viewer(ViewerCmd::Button(0, Btn::OnTop)),
-            0x4D => {
-                if let Some(i) = focus {
-                    v.toggle_audio(i);
-                }
-            }
-            0x53 => {
-                if let Some(i) = focus {
-                    return self.snapshot_tile(i);
-                }
-            }
-            0x57 if ctrl => return self.toggle_viewer(),
-            _ => {}
-        }
-        if let Some(v) = &self.viewer {
-            crate::app::viewer::sync_zoomed(v);
-        }
-    }
-
-    fn show_viewer_menu(&mut self, i: usize) {
-        let Some(v) = &self.viewer else { return };
-        let Some(t) = v.tiles.get(i) else { return };
-        let it = |id: u32, text: &str, checked: bool| MenuItem::Item { id, text: text.into(), enabled: true, checked, bold: false };
-        let enlarged = v.enlarged == Some(i);
-        let items = vec![
-            it(M_VIEWER, if enlarged { "Back to all cameras\t0" } else { "Enlarge\tClick" }, false),
-            it(M_VIEWER + 1, "Open in its own window", false),
-            it(M_VIEWER + 2, "Take snapshot\tS", false),
-            it(M_VIEWER + 3, "Sound\tM", !t.surface.muted),
-            MenuItem::Item { id: M_VIEWER + 4, text: "Reset zoom".into(), enabled: t.surface.zoom.is_zoomed(), checked: false, bold: false },
-            MenuItem::Sep,
-            it(M_VIEWER + 5, "Cycle through cameras\tC", v.cycle.is_some()),
-            it(M_VIEWER + 6, "Full screen\tF", v.fullscreen.is_some()),
-            it(M_VIEWER + 7, "Always on top\tT", v.on_top),
-            MenuItem::Sep,
-            it(M_VIEWER + 8, "Open snapshots folder", false),
-            it(M_VIEWER + 9, "Close\tCtrl+W", false),
-        ];
-        self.menu_tile = Some(i);
-        tray::show_menu(items);
-    }
-
-    fn on_viewer_menu(&mut self, n: u32) {
-        let Some(i) = self.menu_tile.take() else { return };
-        let cmd = match n {
-            0 => {
-                if let Some(v) = &mut self.viewer {
-                    v.click(i);
-                }
-                return;
-            }
-            1 => ViewerCmd::Button(i, Btn::PopOut),
-            2 => ViewerCmd::Button(i, Btn::Snapshot),
-            3 => ViewerCmd::Button(i, Btn::Mute),
-            4 => ViewerCmd::Button(i, Btn::ZoomReset),
-            5 => ViewerCmd::Button(i, Btn::Cycle),
-            6 => ViewerCmd::Button(i, Btn::FullScreen),
-            7 => ViewerCmd::Button(i, Btn::OnTop),
-            8 => {
-                sys::open_url(&self.snap_dir().display().to_string());
-                return;
-            }
-            9 => ViewerCmd::Button(i, Btn::Close),
-            _ => return,
-        };
-        self.on_viewer(cmd);
     }
 
     // ---------------------------------------------------------------- history
@@ -1568,21 +1315,16 @@ impl App {
         };
         let hk = &self.settings.hotkeys;
         let tab = |label: &str, key: &str| if key.is_empty() { label.to_string() } else { format!("{label}\t{key}") };
-        let mut wall_items = vec![MenuItem::Item { id: M_WALL, text: tab(if self.wall_views.is_empty() { "Show wall" } else { "Hide wall" }, &hk.wall), enabled: true, checked: false, bold: false }, MenuItem::Sep];
-        let mut cams: Vec<&Camera> = self.cameras.iter().collect();
-        cams.sort_by_key(|c| c.name.to_lowercase());
-        for (i, c) in cams.iter().enumerate() {
-            wall_items.push(MenuItem::Item { id: M_WALL_CAM + i as u32, text: c.name.clone(), enabled: true, checked: self.wall_views.contains_key(&c.id), bold: false });
+        // every camera: checked when its window is open; a click opens or closes it
+        let mut cam_items = vec![];
+        for (i, c) in self.sorted_cameras().iter().enumerate() {
+            cam_items.push(MenuItem::Item { id: M_CAM + i as u32, text: c.name.clone(), enabled: c.connected, checked: self.cam_views.contains_key(&c.id), bold: false });
         }
-        if cams.is_empty() {
-            wall_items.push(MenuItem::Item { id: 0, text: "(no cameras)".into(), enabled: false, checked: false, bold: false });
+        if cam_items.is_empty() {
+            cam_items.push(MenuItem::Item { id: 0, text: "(no cameras)".into(), enabled: false, checked: false, bold: false });
         }
-        wall_items.push(MenuItem::Sep);
-        wall_items.push(MenuItem::Item { id: M_SAVE_LAYOUT, text: "Save as layout...".into(), enabled: !self.settings.wall.current.is_empty(), checked: false, bold: false });
-        let mut layouts: Vec<MenuItem> = self.settings.wall.layouts.iter().enumerate().map(|(i, l)| MenuItem::Item { id: M_LAYOUT + i as u32, text: l.name.clone(), enabled: true, checked: false, bold: false }).collect();
-        if layouts.is_empty() {
-            layouts.push(MenuItem::Item { id: 0, text: "(none saved)".into(), enabled: false, checked: false, bold: false });
-        }
+        cam_items.push(MenuItem::Sep);
+        cam_items.push(MenuItem::Item { id: M_CLOSE_WINDOWS, text: "Close all camera windows".into(), enabled: !self.views.is_empty(), checked: false, bold: false });
         let snooze_label = match self.snooze {
             Snooze::Off => "Snooze alerts".to_string(),
             Snooze::Forever => "Snoozed (until resumed)".to_string(),
@@ -1608,12 +1350,10 @@ impl App {
         let items = vec![
             MenuItem::Item { id: M_RECONNECT, text: format!("\u{25CF} {status}"), enabled: true, checked: false, bold: false },
             MenuItem::Sep,
-            MenuItem::Item { id: M_ALL, text: tab("All cameras", &hk.all_cameras), enabled: true, checked: self.viewer.is_some(), bold: true },
-            MenuItem::Sub { text: "Camera wall".into(), items: wall_items },
-            MenuItem::Sub { text: "Layouts".into(), items: layouts },
+            MenuItem::Sub { text: "Cameras".into(), items: cam_items },
             MenuItem::Sub { text: snooze_label, items: snooze },
             MenuItem::Item { id: M_HISTORY, text: "Alert history".into(), enabled: true, checked: false, bold: false },
-            MenuItem::Item { id: M_DISMISS, text: tab("Dismiss all popups", &hk.dismiss), enabled: !self.alert_views.is_empty(), checked: false, bold: false },
+            MenuItem::Item { id: M_DISMISS, text: tab("Dismiss alert windows", &hk.dismiss), enabled: self.views.values().any(|v| v.try_borrow().map(|v| !v.permanent).unwrap_or(false)), checked: false, bold: false },
             MenuItem::Item { id: M_SETTINGS, text: "Settings".into(), enabled: true, checked: false, bold: false },
             MenuItem::Sep,
             version_line,
@@ -1663,7 +1403,7 @@ impl App {
                     name: c.name.clone(),
                     detail,
                     connected: c.connected,
-                    open: self.alert_views.contains_key(&c.id) || self.wall_views.contains_key(&c.id),
+                    open: self.cam_views.contains_key(&c.id),
                     thumb: self.fly_thumbs.get(&c.id).map(|(t, _)| t.clone()),
                 }
             })
@@ -1687,9 +1427,8 @@ impl App {
             cams,
             status,
             status_kind,
-            viewer_open: self.viewer.is_some(),
             snooze,
-            any_open: !self.alert_views.is_empty() || !self.wall_views.is_empty() || self.viewer.is_some(),
+            any_open: !self.views.is_empty(),
             setup: matches!(self.status, ConnStatus::NotConfigured),
         }
     }
@@ -1741,32 +1480,14 @@ impl App {
                     return;
                 }
                 let id = c.id.clone();
-                if let Some(&v) = self.alert_views.get(&id) {
-                    self.close_view(v);
-                } else if self.wall_views.contains_key(&id) {
-                    self.toggle_wall_camera(&id);
-                } else {
-                    self.toggle_wall_camera(&id);
-                }
+                self.toggle_camera(&id);
             }
-            Hit::All => {
+            Hit::Setup => {
                 flyout::hide();
-                if matches!(self.status, ConnStatus::NotConfigured) {
-                    self.open_settings(0);
-                } else {
-                    self.toggle_viewer();
-                }
+                self.open_settings(0);
             }
             Hit::CloseAll => {
-                for v in self.alert_views.values().copied().collect::<Vec<_>>() {
-                    self.close_view(v);
-                }
-                if !self.wall_views.is_empty() {
-                    self.hide_wall();
-                }
-                if self.viewer.is_some() {
-                    self.toggle_viewer();
-                }
+                self.close_all_windows();
             }
             Hit::Snooze => {
                 if self.snooze != Snooze::Off {
@@ -1817,14 +1538,7 @@ impl App {
     fn on_menu(&mut self, id: u32) {
         let now = mono_ms();
         match id {
-            M_ALL => self.toggle_viewer(),
-            M_WALL => {
-                if self.wall_views.is_empty() {
-                    self.show_wall()
-                } else {
-                    self.hide_wall()
-                }
-            }
+            M_CLOSE_WINDOWS => self.close_all_windows(),
             M_SNOOZE_15 => self.set_snooze(Snooze::Until(now + 15 * 60_000)),
             M_SNOOZE_60 => self.set_snooze(Snooze::Until(now + 60 * 60_000)),
             M_SNOOZE_FOREVER => self.set_snooze(Snooze::Forever),
@@ -1832,7 +1546,6 @@ impl App {
             M_HISTORY => self.open_history(),
             M_DISMISS => self.dismiss_all(),
             M_SETTINGS => self.open_settings(0),
-            M_SAVE_LAYOUT => self.open_settings(3),
             M_RECONNECT => {
                 if matches!(self.status, ConnStatus::NotConfigured) {
                     self.open_settings(0)
@@ -1848,46 +1561,24 @@ impl App {
             M_QUIT => self.quit(),
             id if (500..508).contains(&id) => self.open_settings((id - 500) as i32),
             id if (M_VIEW..M_VIEW + 50).contains(&id) => self.on_view_menu(id - M_VIEW),
-            id if (M_VIEWER..M_VIEWER + 50).contains(&id) => self.on_viewer_menu(id - M_VIEWER),
             id if (M_LIVE_CAM..M_LIVE_CAM + 500).contains(&id) => {
                 if let Some(c) = self.sorted_cameras().get((id - M_LIVE_CAM) as usize) {
                     let cid = c.id.clone();
                     self.open_live(&cid);
                 }
             }
-            id if (M_WALL_CAM..M_LAYOUT).contains(&id) => {
-                let mut cams: Vec<&Camera> = self.cameras.iter().collect();
-                cams.sort_by_key(|c| c.name.to_lowercase());
-                if let Some(c) = cams.get((id - M_WALL_CAM) as usize) {
+            id if (M_CAM..M_CAM + 500).contains(&id) => {
+                if let Some(c) = self.sorted_cameras().get((id - M_CAM) as usize) {
                     let cid = c.id.clone();
-                    self.toggle_wall_camera(&cid);
+                    self.toggle_camera(&cid);
                 }
             }
-            id if (M_LAYOUT..M_LIVE_CAM).contains(&id) => self.restore_layout((id - M_LAYOUT) as usize),
             _ => {}
         }
     }
 
     fn on_hotkey(&mut self, id: i32) {
         match id {
-            HK_ALL => {
-                if let Some(v) = &self.viewer {
-                    v.focus();
-                    let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
-                    if fg == v.hwnd {
-                        self.toggle_viewer();
-                    }
-                } else {
-                    self.toggle_viewer();
-                }
-            }
-            HK_WALL => {
-                if self.wall_views.is_empty() {
-                    self.show_wall()
-                } else {
-                    self.hide_wall()
-                }
-            }
             HK_DISMISS => self.dismiss_all(),
             HK_SNOOZE => {
                 if self.snooze == Snooze::Off {
@@ -1904,7 +1595,7 @@ impl App {
                     let v = *v;
                     self.hang_up(v, self.settings.doorbell.close_on_hang_up);
                 } else {
-                    let call = self.alert_views.values().copied().find(|id| self.with_view(*id, |v| matches!(v.call, Some(CallState::InCall { .. }))).unwrap_or(false));
+                    let call = self.views.keys().copied().find(|id| self.with_view(*id, |v| matches!(v.call, Some(CallState::InCall { .. }))).unwrap_or(false));
                     if let Some(v) = call {
                         self.hang_up(v, self.settings.doorbell.close_on_hang_up);
                     }
@@ -1968,17 +1659,17 @@ impl App {
     }
 
     fn idle(&self) -> bool {
-        self.alert_views.is_empty() && self.talk.is_none() && self.ring.is_none()
+        self.temp_slots().is_empty() && self.talk.is_none() && self.ring.is_none()
     }
 
     fn install_update(&mut self, version: &str) {
         log::info!("installing update {version}");
         let mut extra = vec![];
-        if !self.wall_views.is_empty() {
-            extra.push("--reopen-wall".to_string());
-        }
-        if self.viewer.is_some() {
-            extra.push("--reopen-viewer".to_string());
+        // windows the user opened come back after the update
+        let keep: Vec<String> = self.views.values().filter_map(|v| v.try_borrow().ok().filter(|v| v.permanent).map(|v| v.camera_id.clone())).collect();
+        if !keep.is_empty() {
+            extra.push("--reopen".to_string());
+            extra.push(keep.join(","));
         }
         self.save();
         // hand over tray and hotkeys to the new process
@@ -2031,13 +1722,17 @@ impl App {
             v.hovered = hovered;
             let busy = matches!(v.call, Some(CallState::Ringing { .. }) | Some(CallState::InCall { .. }));
             if !busy {
-                if let Some(l) = &mut v.life {
-                    if l.tick(now, hovered) == Tick::Close {
-                        to_close.push(id);
-                    }
+                let permanent = v.permanent;
+                let ended = v.life.as_mut().map(|l| l.tick(now, hovered && !permanent) == Tick::Close).unwrap_or(false);
+                if ended && permanent {
+                    // the alert bar goes; the window stays
+                    v.life = None;
+                    v.chips.clear();
+                } else if ended {
+                    to_close.push(id);
                 }
             }
-            if v.kind != Kind::Wall || v.flash_until + 500 > now {
+            if v.life.is_some() || !v.permanent {
                 v.invalidate();
             }
         }
@@ -2069,9 +1764,6 @@ impl App {
             if now >= t {
                 self.set_snooze(Snooze::Off);
             }
-        }
-        if let Some(v) = &mut self.viewer {
-            v.tick(now);
         }
         if let Some(d) = &mut self.demo {
             for ev in d.tick(now) {
@@ -2109,9 +1801,6 @@ impl App {
             if let Some(rc) = self.views.remove(&id) {
                 camview::destroy(&rc);
             }
-        }
-        if let Some(v) = self.viewer.take() {
-            v.close();
         }
         tray::remove();
     }

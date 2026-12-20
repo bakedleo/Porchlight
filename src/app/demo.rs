@@ -1,7 +1,8 @@
 //! `--demo`: fake cameras with generated test video and a scripted run of alerts,
-//! so the popups, wall, viewer and doorbell call can be tried without a console.
+//! so camera windows, alerts and the doorbell call can be tried without a console.
 
 use porchlight::core::model::{AlertType, Camera, Channel, ProtectEvent};
+use porchlight::core::rules::StreamQuality;
 
 pub struct Demo {
     script: &'static [Step],
@@ -83,13 +84,15 @@ impl Demo {
             .collect()
     }
 
-    pub fn stream_url(&self, camera: &str, hd: bool) -> String {
+    pub fn stream_url(&self, camera: &str, q: StreamQuality) -> String {
         let portrait = CAMS.iter().any(|c| c.0 == camera && c.2);
-        let (w, h) = match (portrait, hd) {
-            (true, true) => (960, 1280),
-            (true, false) => (480, 640),
-            (false, true) => (1920, 1080),
-            (false, false) => (640, 360),
+        let (w, h) = match (portrait, q) {
+            (true, StreamQuality::High) => (960, 1280),
+            (true, StreamQuality::Medium) => (720, 960),
+            (true, StreamQuality::Low) => (480, 640),
+            (false, StreamQuality::High) => (1920, 1080),
+            (false, StreamQuality::Medium) => (1280, 720),
+            (false, StreamQuality::Low) => (640, 360),
         };
         let src = match camera {
             "yard" => "smptehdbars",

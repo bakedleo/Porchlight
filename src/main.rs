@@ -30,7 +30,6 @@ mod app {
     pub mod ui;
     pub mod ui_queue;
     pub mod updater;
-    pub mod viewer;
 }
 
 #[cfg(windows)]
@@ -50,9 +49,22 @@ fn main() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     app::sys::init_logging();
+    // A panic on the UI thread would otherwise leave the process hanging on its way out
+    // (seen with the window system's event loop); log it and end the process outright.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        log::error!("crash: {info}");
+        default_hook(info);
+        if std::thread::current().name() == Some("main") {
+            log::logger().flush();
+            unsafe {
+                let _ = windows::Win32::System::Threading::TerminateProcess(windows::Win32::System::Threading::GetCurrentProcess(), 3);
+            }
+        }
+    }));
 
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let mut args = Args { demo: false, after_update: None, reopen_wall: false, reopen_viewer: false };
+    let mut args = Args { demo: false, after_update: None, reopen: vec![] };
     let mut i = 0;
     let mut open_settings = false;
     let mut settings_page = 0u32;
@@ -60,8 +72,10 @@ fn main() {
     while i < argv.len() {
         match argv[i].as_str() {
             "--demo" => args.demo = true,
-            "--reopen-wall" => args.reopen_wall = true,
-            "--reopen-viewer" => args.reopen_viewer = true,
+            "--reopen" => {
+                args.reopen = argv.get(i + 1).map(|s| s.split(',').filter(|c| !c.is_empty()).map(String::from).collect()).unwrap_or_default();
+                i += 1;
+            }
             "--after-update" => {
                 args.after_update = argv.get(i + 1).and_then(|p| p.parse().ok());
                 i += 1;
@@ -173,6 +187,7 @@ fn run_script(script: &str) {
                 push(Cmd::TrayMenu);
             }
             "quit" => push(Cmd::Menu(99)),
+            "panic" => panic!("scripted test panic"),
             other => log::warn!("script: unknown action {other}"),
         });
     }

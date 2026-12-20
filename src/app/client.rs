@@ -7,6 +7,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use porchlight::core::model::{Camera, ProtectEvent};
 use porchlight::core::protect;
+use porchlight::core::rules::StreamQuality;
 use porchlight::core::settings::AuthMode;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -190,38 +191,43 @@ impl Session {
     }
 
     /// RTSPS URL for a camera; `high` picks the main stream, else the low-res substream.
-    pub async fn stream_url(&self, camera: &str, high: bool) -> Result<String> {
+    /// A video URL for `want`, or the nearest quality the camera offers. Returns the quality
+    /// used, the URL, and every quality the camera has RTSPS on for (for the quality button).
+    pub async fn stream_url(&self, camera: &str, want: StreamQuality) -> Result<StreamPick> {
         match &self.auth {
             Auth::ApiKey(_) => {
                 let path = format!("/proxy/protect/integration/v1/cameras/{camera}/rtsps-stream");
-                let order: &[&str] = if high { &["high", "medium", "low"] } else { &["low", "medium", "high"] };
                 let existing = self.req(reqwest::Method::GET, &path).send().await?;
                 if existing.status().is_success() {
                     let text = existing.text().await?;
-                    for q in order {
-                        if let Some(u) = protect::public_stream_url(&text, q) {
-                            return self.reachable_video_url(&u).await;
+                    let available = protect::public_qualities(&text);
+                    for q in want.preference() {
+                        if let Some(u) = protect::public_stream_url(&text, q.key()) {
+                            let url = self.reachable_video_url(&u).await?;
+                            return Ok(StreamPick { quality: q, url, available, camera: String::new(), asked: want });
                         }
                     }
                 }
                 // not active yet: ask Protect to create it, falling back through the qualities
-                for q in order {
-                    let resp = self.req(reqwest::Method::POST, &path).json(&serde_json::json!({ "qualities": [q] })).send().await?;
+                for q in want.preference() {
+                    let resp = self.req(reqwest::Method::POST, &path).json(&serde_json::json!({ "qualities": [q.key()] })).send().await?;
                     let status = resp.status();
                     let text = resp.text().await.unwrap_or_default();
                     if status.is_success() {
-                        if let Some(u) = protect::public_stream_url(&text, q) {
-                            return self.reachable_video_url(&u).await;
+                        if let Some(u) = protect::public_stream_url(&text, q.key()) {
+                            let url = self.reachable_video_url(&u).await?;
+                            return Ok(StreamPick { quality: q, url, available: vec![q], camera: String::new(), asked: want });
                         }
                     }
-                    log::debug!("rtsps-stream {q} for {camera}: {status} {text}");
+                    log::debug!("rtsps-stream {} for {camera}: {status} {text}", q.key());
                 }
                 bail!("Protect gave no RTSPS stream for this camera")
             }
             Auth::Private { .. } => {
                 let cam = self.cameras.iter().find(|c| c.id == camera).ok_or_else(|| anyhow!("unknown camera"))?;
-                let u = protect::private_stream_url(cam, &self.host, self.rtsps_port, high).ok_or_else(|| anyhow!("RTSP is off for {}. Turn it on in Protect: camera > Settings > Advanced > RTSP.", cam.name))?;
-                self.reachable_video_url(&u).await
+                let (quality, u) = protect::private_stream_url(cam, &self.host, self.rtsps_port, want).ok_or_else(|| anyhow!("RTSP is off for {}. Turn it on in Protect: camera > Settings > Advanced > RTSP.", cam.name))?;
+                let url = self.reachable_video_url(&u).await?;
+                Ok(StreamPick { quality, url, available: protect::private_qualities(cam), camera: String::new(), asked: want })
             }
         }
     }
@@ -545,3 +551,14 @@ async fn follow_events(
     }
 }
 
+
+/// What `stream_url` picked.
+#[derive(Debug, Clone)]
+pub struct StreamPick {
+    pub quality: StreamQuality,
+    pub url: String,
+    pub available: Vec<StreamQuality>,
+    /// Filled in by the app (for its URL cache): the camera and the quality asked for.
+    pub camera: String,
+    pub asked: StreamQuality,
+}

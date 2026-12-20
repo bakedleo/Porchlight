@@ -6,10 +6,11 @@ use crate::app::client::ConnStatus;
 use crate::app::state::{conn_config, App};
 use crate::app::sys;
 use crate::app::ui_queue::{push, Cmd};
-use crate::{Check, HistoryRow, HistoryWindow, LayoutRow, Look, RuleRow, SettingsWindow};
+use crate::{Check, HistoryRow, HistoryWindow, Look, RuleRow, SettingsWindow};
 use porchlight::core::model::AlertType;
-use porchlight::core::rules::{format_schedule, parse_schedule, Action, Rule, StreamQuality};
-use porchlight::core::settings::{AuthMode, Layout, TalkMode, UpdateChannel, UpdateMode};
+use porchlight::core::rules::{format_schedule, parse_schedule, Action, Rule};
+use porchlight::core::placement::Corner;
+use porchlight::core::settings::{AuthMode, TalkMode, UpdateChannel, UpdateMode};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 #[derive(Debug, Clone)]
@@ -25,11 +26,6 @@ pub enum UiAct {
     MoveRule(i32),
     BrowseChime,
     SavePopups,
-    ResetSizes,
-    SaveLayout,
-    RestoreLayout(i32),
-    DeleteLayout(i32),
-    SaveWallOptions,
     BrowseRing,
     PreviewRing,
     TestMic,
@@ -88,7 +84,7 @@ fn rule_summary(r: &Rule, cams: &dyn Fn(&str) -> String) -> String {
     let what = if r.types.is_empty() { "Any alert".to_string() } else { r.types.iter().map(|t| t.label()).collect::<Vec<_>>().join(", ") };
     let on = if r.cameras.is_empty() { "all cameras".to_string() } else { r.cameras.iter().map(|c| cams(c)).collect::<Vec<_>>().join(", ") };
     let act = match r.action {
-        Action::Popup => "popup",
+        Action::Popup => "window",
         Action::Call => "doorbell call",
         Action::Toast => "notification",
         Action::Ignore => "ignore",
@@ -141,23 +137,21 @@ impl App {
         w.set_username(s(&c.username));
         w.set_password(s(""));
         w.set_password_saved(!c.password_enc.is_empty());
-        // popups
+        // camera windows
         let mons = sys::monitors();
         let mut names = vec!["Primary monitor".to_string()];
         let mut idx = 0;
         for (i, m) in mons.iter().enumerate() {
             names.push(format!("{} - {}x{}{}", i + 1, m.full.w, m.full.h, if m.primary { " (primary)" } else { "" }));
-            if m.device == st.popups.monitor {
+            if m.device == st.windows.monitor {
                 idx = i as i32 + 1;
             }
         }
         w.set_monitors(strings(names));
         w.set_monitor_index(idx);
-        w.set_popup_width(st.popups.default_width);
-        w.set_popup_chime(st.popups.chime);
-        w.set_flash_wall(st.popups.flash_wall_instead);
-        // wall
-        w.set_wall_at_start(st.wall.open_at_start);
+        w.set_corner_index(Corner::ALL.iter().position(|c| *c == st.windows.corner).unwrap_or(3) as i32);
+        w.set_popup_width(st.windows.default_width);
+        w.set_popup_chime(st.windows.chime);
         // doorbell
         let db = &st.doorbell;
         w.set_ring_sound(s(&db.ring_sound));
@@ -169,8 +163,6 @@ impl App {
         w.set_bring_to_front(db.bring_to_front);
         // hotkeys
         let hk = &st.hotkeys;
-        w.set_hk_all(s(&hk.all_cameras));
-        w.set_hk_wall(s(&hk.wall));
         w.set_hk_dismiss(s(&hk.dismiss));
         w.set_hk_snooze(s(&hk.snooze));
         w.set_hk_answer(s(&hk.answer));
@@ -185,14 +177,13 @@ impl App {
         w.set_autostart(sys::autostart_enabled());
         w.set_snapshot_dir(s(&st.snapshot_dir));
         w.set_snapshot_default(s(&sys::snapshots_dir().display().to_string()));
+        w.set_snapshot_shown(s(&wrappable_path(if st.snapshot_dir.is_empty() { sys::snapshots_dir().display().to_string() } else { st.snapshot_dir.clone() })));
         w.set_quiet_on(st.quiet.enabled);
         w.set_quiet_schedule(s(&st.quiet.schedule));
         w.set_quiet_doorbell(st.quiet.doorbell_rings);
         w.set_general_status(s(""));
-        w.set_wall_count(self.wall_views.len() as i32);
         self.fill_devices();
         self.fill_rules(-1);
-        self.fill_layouts();
         self.refresh_settings_status();
         self.refresh_update_ui();
     }
@@ -211,12 +202,6 @@ impl App {
         w.set_speaker_devices(strings(spk));
         w.set_mic_index(pick(&self.mic_devices, &db.mic_device));
         w.set_speaker_index(pick(&self.speaker_devices, &db.speaker_device));
-    }
-
-    fn fill_layouts(&self) {
-        let Some(w) = &self.settings_win else { return };
-        let rows: Vec<LayoutRow> = self.settings.wall.layouts.iter().map(|l| LayoutRow { name: s(&l.name), count: l.windows.len() as i32 }).collect();
-        w.set_layouts(ModelRc::new(VecModel::from(rows)));
     }
 
     fn fill_rules(&mut self, select: i32) {
@@ -254,7 +239,6 @@ impl App {
         w.set_r_linger(r.linger_s as i32);
         w.set_r_max(r.max_s as i32);
         w.set_r_cooldown(r.cooldown_s as i32);
-        w.set_r_stream(if r.stream == StreamQuality::High { 1 } else { 0 });
         w.set_r_unmuted(r.start_unmuted);
         w.set_r_chime(s(r.chime.as_deref().unwrap_or("")));
         w.set_r_schedule(s(&format_schedule(&r.schedule)));
@@ -296,7 +280,6 @@ impl App {
             max_s: w.get_r_max().clamp(0, 3600) as u32,
             schedule,
             cooldown_s: w.get_r_cooldown().clamp(0, 3600) as u32,
-            stream: if w.get_r_stream() == 1 { StreamQuality::High } else { StreamQuality::Low },
             start_unmuted: w.get_r_unmuted(),
             chime: if chime.is_empty() { None } else { Some(chime) },
         })
@@ -313,7 +296,7 @@ impl App {
                     format!("Reconnecting (attempt {attempt})...")
                 }
             }
-            ConnStatus::Connected { address, api } => format!("Connected to {address} using the {api} API. {} cameras.", self.cameras.len()),
+            ConnStatus::Connected { address, api } => format!("Connected to {address} using the {api}. {} cameras.", self.cameras.len()),
             ConnStatus::Error(e) => format!("Not connected: {e}"),
         };
         w.set_conn_status(s(&text));
@@ -323,7 +306,6 @@ impl App {
             ConnStatus::Connecting { .. } => 1,
             _ => 2,
         });
-        w.set_wall_count(self.wall_views.len() as i32);
         let fps: Vec<String> = self.settings.connection.pinned.iter().map(|(h, f)| format!("{h}: {}", crate::app::tls::pretty_fp(f))).collect();
         w.set_fingerprints(s(&if fps.is_empty() { "No certificate pinned yet. The first one seen is trusted and remembered.".to_string() } else { fps.join("\n") }));
         w.set_hk_status(s(&self.hotkey_status));
@@ -560,45 +542,15 @@ impl App {
                 let Some(w) = &self.settings_win else { return };
                 let i = w.get_monitor_index();
                 let mons = sys::monitors();
-                self.settings.popups.monitor = if i <= 0 { String::new() } else { mons.get(i as usize - 1).map(|m| m.device.clone()).unwrap_or_default() };
-                self.settings.popups.default_width = w.get_popup_width().clamp(240, 1600);
-                self.settings.popups.chime = w.get_popup_chime();
-                self.settings.popups.flash_wall_instead = w.get_flash_wall();
+                let before = self.settings.windows.clone();
+                self.settings.windows.monitor = if i <= 0 { String::new() } else { mons.get(i as usize - 1).map(|m| m.device.clone()).unwrap_or_default() };
+                self.settings.windows.corner = Corner::ALL.get(w.get_corner_index().max(0) as usize).copied().unwrap_or_default();
+                self.settings.windows.default_width = w.get_popup_width().clamp(240, 1600);
+                self.settings.windows.chime = w.get_popup_chime();
                 self.save();
-            }
-            UiAct::ResetSizes => {
-                self.settings.popups.sizes.clear();
-                self.save();
-            }
-            UiAct::SaveLayout => {
-                let Some(w) = &self.settings_win else { return };
-                let name = w.get_new_layout_name().trim().to_string();
-                if self.settings.wall.current.is_empty() {
-                    sys::message_box("No camera windows are open. Click cameras in the tray panel (left-click the tray icon) first.");
-                    return;
-                }
-                let name = if name.is_empty() { format!("Layout {}", self.settings.wall.layouts.len() + 1) } else { name };
-                let windows = self.settings.wall.current.clone();
-                match self.settings.wall.layouts.iter_mut().find(|l| l.name == name) {
-                    Some(l) => l.windows = windows,
-                    None => self.settings.wall.layouts.push(Layout { name, windows }),
-                }
-                w.set_new_layout_name(s(""));
-                self.save();
-                self.fill_layouts();
-            }
-            UiAct::RestoreLayout(i) => self.restore_layout(i as usize),
-            UiAct::DeleteLayout(i) => {
-                if (i as usize) < self.settings.wall.layouts.len() {
-                    self.settings.wall.layouts.remove(i as usize);
-                    self.save();
-                    self.fill_layouts();
-                }
-            }
-            UiAct::SaveWallOptions => {
-                if let Some(w) = &self.settings_win {
-                    self.settings.wall.open_at_start = w.get_wall_at_start();
-                    self.save();
+                if self.settings.windows != before {
+                    // open windows move to the new corner / monitor / width right away
+                    self.restack_all();
                 }
             }
             UiAct::BrowseRing => {
@@ -658,8 +610,6 @@ impl App {
             UiAct::SaveHotkeys => {
                 let Some(w) = &self.settings_win else { return };
                 let hk = &mut self.settings.hotkeys;
-                hk.all_cameras = w.get_hk_all().trim().to_string();
-                hk.wall = w.get_hk_wall().trim().to_string();
                 hk.dismiss = w.get_hk_dismiss().trim().to_string();
                 hk.snooze = w.get_hk_snooze().trim().to_string();
                 hk.answer = w.get_hk_answer().trim().to_string();
@@ -746,6 +696,7 @@ impl App {
                     self.save();
                     if let Some(w) = &self.settings_win {
                         w.set_snapshot_dir(s(&self.settings.snapshot_dir));
+                        w.set_snapshot_shown(s(&wrappable_path(self.settings.snapshot_dir.clone())));
                     }
                 }
             }
@@ -792,11 +743,6 @@ fn wire_settings(w: &SettingsWindow) {
     w.on_move_rule(|d| q(UiAct::MoveRule(d)));
     w.on_browse_chime(|| q(UiAct::BrowseChime));
     w.on_save_popups(|| q(UiAct::SavePopups));
-    w.on_reset_sizes(|| q(UiAct::ResetSizes));
-    w.on_save_layout(|| q(UiAct::SaveLayout));
-    w.on_restore_layout(|i| q(UiAct::RestoreLayout(i)));
-    w.on_delete_layout(|i| q(UiAct::DeleteLayout(i)));
-    w.on_save_wall_options(|| q(UiAct::SaveWallOptions));
     w.on_browse_ring(|| q(UiAct::BrowseRing));
     w.on_preview_ring(|| q(UiAct::PreviewRing));
     w.on_test_mic(|| q(UiAct::TestMic));
@@ -821,4 +767,10 @@ fn wire_settings(w: &SettingsWindow) {
 fn bring_to_front(w: &slint::Window) {
     // winit brings a newly shown window forward; for a hidden-then-shown window ask again.
     w.set_minimized(false);
+}
+
+
+/// A folder path for display, with a zero-width break point after each backslash so it wraps.
+fn wrappable_path(p: String) -> String {
+    p.replace('\\', "\\\u{200B}")
 }

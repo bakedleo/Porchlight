@@ -15,12 +15,49 @@ pub enum Action {
     Ignore,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum StreamQuality {
-    #[default]
     Low,
+    #[default]
+    Medium,
     High,
+}
+
+impl StreamQuality {
+    pub const ALL: [StreamQuality; 3] = [StreamQuality::Low, StreamQuality::Medium, StreamQuality::High];
+
+    /// Protect's name for it ("low", "medium", "high").
+    pub fn key(self) -> &'static str {
+        match self {
+            StreamQuality::Low => "low",
+            StreamQuality::Medium => "medium",
+            StreamQuality::High => "high",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            StreamQuality::Low => "Low",
+            StreamQuality::Medium => "Medium",
+            StreamQuality::High => "High",
+        }
+    }
+
+    /// The order to try: this quality, then the nearest others (lower first).
+    pub fn preference(self) -> [StreamQuality; 3] {
+        match self {
+            StreamQuality::Low => [StreamQuality::Low, StreamQuality::Medium, StreamQuality::High],
+            StreamQuality::Medium => [StreamQuality::Medium, StreamQuality::Low, StreamQuality::High],
+            StreamQuality::High => [StreamQuality::High, StreamQuality::Medium, StreamQuality::Low],
+        }
+    }
+
+    /// The next quality in `available` after this one (Low -> Medium -> High -> Low).
+    pub fn next_in(self, available: &[StreamQuality]) -> StreamQuality {
+        let i = StreamQuality::ALL.iter().position(|q| *q == self).unwrap_or(0);
+        (1..=3).map(|k| StreamQuality::ALL[(i + k) % 3]).find(|q| available.contains(q)).unwrap_or(self)
+    }
 }
 
 /// A time window on some weekdays. `days` bit 0 = Monday ... bit 6 = Sunday.
@@ -80,8 +117,6 @@ pub struct Rule {
     #[serde(default)]
     pub cooldown_s: u32,
     #[serde(default)]
-    pub stream: StreamQuality,
-    #[serde(default)]
     pub start_unmuted: bool,
     /// Optional sound played when the popup opens (path to .wav/.mp3).
     #[serde(default)]
@@ -100,7 +135,6 @@ impl Rule {
             max_s: 120,
             schedule: vec![],
             cooldown_s: 0,
-            stream: StreamQuality::Low,
             start_unmuted: false,
             chime: None,
         }
@@ -156,6 +190,21 @@ mod tests {
 
     fn set(t: &[AlertType]) -> BTreeSet<AlertType> {
         t.iter().copied().collect()
+    }
+
+    #[test]
+    fn quality_cycle_and_preference() {
+        use StreamQuality as Q;
+        let all = Q::ALL;
+        assert_eq!(Q::Low.next_in(&all), Q::Medium);
+        assert_eq!(Q::High.next_in(&all), Q::Low);
+        // medium not offered by this camera: skip it
+        assert_eq!(Q::Low.next_in(&[Q::Low, Q::High]), Q::High);
+        assert_eq!(Q::Medium.next_in(&[Q::Medium]), Q::Medium);
+        assert_eq!(Q::Medium.preference()[1], Q::Low);
+        // old rule files with a "stream" field still load
+        let r: Rule = serde_json::from_str(r#"{"name":"x","types":["person"],"action":"popup","stream":"high"}"#).unwrap();
+        assert_eq!(r.name, "x");
     }
 
     #[test]

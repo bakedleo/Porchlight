@@ -26,7 +26,7 @@ pub enum Cmd {
     /// Snapshot saved for the history entry of this camera (path).
     Thumbnail { camera: String, when_ms: i64, path: String },
     /// A stream URL arrived for a view (or an error text).
-    StreamUrl { view: u64, url: Result<String, String> },
+    StreamUrl { view: u64, url: Result<crate::app::client::StreamPick, String> },
     /// A talkback session for a call view is ready (or failed).
     Talkback { view: u64, result: Result<porchlight::core::protect::TalkbackSession, String> },
     MicLevel { level: f32 },
@@ -41,7 +41,6 @@ pub enum Cmd {
     /// A camera picture for the tray flyout arrived.
     FlyThumb { camera: String, thumb: crate::app::flyout::Thumb },
     Update(crate::app::updater::UpdateMsg),
-    Viewer(crate::app::viewer::ViewerCmd),
     Ui(crate::app::ui::UiAct),
     Tick,
 }
@@ -50,8 +49,8 @@ thread_local! {
     static QUEUE: RefCell<Vec<Cmd>> = const { RefCell::new(Vec::new()) };
     static SCHEDULED: RefCell<bool> = const { RefCell::new(false) };
     static HANDLER: RefCell<Option<Box<dyn FnMut(Cmd)>>> = const { RefCell::new(None) };
-    /// Rects of the open wall windows, for snapping while one is dragged.
-    pub static WALL_RECTS: RefCell<Vec<(isize, Rect)>> = const { RefCell::new(Vec::new()) };
+    /// Rects of the open camera windows, for snapping while one is dragged.
+    pub static WIN_RECTS: RefCell<Vec<(isize, Rect)>> = const { RefCell::new(Vec::new()) };
     pub static WORK_AREAS: RefCell<Vec<Rect>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -112,8 +111,8 @@ pub fn drain() {
     }
 }
 
-pub fn snap_wall(hwnd: HWND, r: Rect) -> Rect {
-    let others: Vec<Rect> = WALL_RECTS.with(|w| w.borrow().iter().filter(|(h, _)| *h != hwnd.0 as isize).map(|(_, r)| *r).collect());
+pub fn snap_window(hwnd: HWND, r: Rect) -> Rect {
+    let others: Vec<Rect> = WIN_RECTS.with(|w| w.borrow().iter().filter(|(h, _)| *h != hwnd.0 as isize).map(|(_, r)| *r).collect());
     let work = WORK_AREAS.with(|w| {
         let w = w.borrow();
         w.iter().copied().find(|a| a.intersects(&r)).or_else(|| w.first().copied())

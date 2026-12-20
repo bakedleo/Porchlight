@@ -27,31 +27,21 @@ pub enum Btn {
     FullScreen,
     OnTop,
     ZoomReset,
-    PopOut,
-    Back,
-    Minimize,
-    Cycle,
 }
 
 pub mod glyph {
     pub const CLOSE: &str = "\u{E8BB}";
     pub const PIN: &str = "\u{E718}";
-    pub const PINNED: &str = "\u{E840}";
     pub const VOLUME: &str = "\u{E767}";
     pub const MUTE: &str = "\u{E74F}";
     pub const CAMERA: &str = "\u{E722}";
     pub const FULLSCREEN: &str = "\u{E740}";
     pub const BACK_TO_WINDOW: &str = "\u{E73F}";
-    pub const POP_OUT: &str = "\u{E8A7}";
     pub const GLOBE: &str = "\u{E774}";
     pub const PHONE: &str = "\u{E717}";
     pub const HANG_UP: &str = "\u{E778}";
     pub const MIC: &str = "\u{E720}";
     pub const MIC_OFF: &str = "\u{EC54}";
-    pub const BACK: &str = "\u{E72B}";
-    pub const MINIMIZE: &str = "\u{E921}";
-    pub const CYCLE: &str = "\u{E8EE}";
-    pub const TILES: &str = "\u{ECA5}";
     pub const SETTINGS: &str = "\u{E713}";
     pub const HISTORY: &str = "\u{E81C}";
     pub const QUIET: &str = "\u{E708}";
@@ -61,13 +51,10 @@ pub mod glyph {
 
 pub const WHITE: u32 = 0xffffff;
 pub const BLACK: u32 = 0x000000;
-pub const AMBER: u32 = 0xf59e0b;
-pub const AMBER_TEXT: u32 = 0x1f1300;
 pub const GREEN: u32 = 0x16a34a;
 pub const GREEN_LIGHT: u32 = 0x4ade80;
 pub const RED: u32 = 0xdc2626;
 pub const BLUE: u32 = 0x3b82f6;
-pub const ORANGE: u32 = 0xf97316;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Align {

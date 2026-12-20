@@ -1,10 +1,11 @@
-//! A camera window: alert popup, doorbell call or camera window ("wall" window). The video
-//! fills the window; the controls float over it and fade out when the mouse is away or still.
-//! Drag anywhere to move, drag the edges to resize (the picture's shape is kept), wheel to zoom,
-//! double-click for full screen, right-click for every action.
-//! The window procedure never touches app state directly: it queues `Cmd`s for the app.
+//! A camera window: one per camera, opened by the user (permanent) or by an alert (temporary,
+//! closes after the alert's linger). A doorbell ring turns it into a call. The video fills the
+//! window; the controls float over it and fade out when the mouse is away or still. An alert
+//! shows as a light red bar along the bottom. Drag anywhere to move, drag the edges to resize
+//! (the picture's shape is kept), wheel to zoom, double-click for full screen, right-click for
+//! every action. The window procedure never touches app state directly: it queues `Cmd`s.
 
-use crate::app::overlay::{self, glyph, rect, Align, BtnState, Font, Scene, AMBER, AMBER_TEXT, BLACK, GREEN, ORANGE, RED, WHITE};
+use crate::app::overlay::{self, glyph, rect, Align, BtnState, Font, Scene, BLACK, GREEN, RED, WHITE};
 use crate::app::surface::{Surface, WM_MPV};
 use crate::app::sys::{mono_ms, wide};
 use crate::app::ui_queue::{push, Cmd};
@@ -12,6 +13,7 @@ use porchlight::core::layout::{fit_by_priority, keep_aspect, Edge};
 use porchlight::core::lifecycle::PopupLife;
 use porchlight::core::model::AlertType;
 use porchlight::core::placement::Rect;
+use porchlight::core::rules::StreamQuality;
 use std::cell::RefCell;
 use std::rc::Rc;
 use windows::core::PCWSTR;
@@ -25,39 +27,50 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub use crate::app::overlay::Btn;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    Alert,
-    Call,
-    Wall,
-}
+/// Light red of the alert bar, its text, and the countdown strip.
+pub const ALERT_BAR: u32 = 0xfca5a5;
+pub const ALERT_TEXT: u32 = 0x7f1d1d;
+pub const ALERT_STRONG: u32 = 0xef4444;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum CallState {
     Ringing { since: u64 },
     InCall { since: u64, mic_muted: bool, push_to_talk: bool, talking: bool },
-    Ended,
 }
 
 pub struct View {
     pub id: u64,
-    pub kind: Kind,
+    /// Opened by the user, or kept (moved, resized, pinned): stays until closed.
+    /// Otherwise opened by an alert and closes when the alert's linger runs out.
+    pub permanent: bool,
+    /// Opened by a doorbell ring (closes when the call is declined or ends, unless permanent).
+    pub ring_opened: bool,
     pub camera_id: String,
     pub camera_name: String,
     pub portrait: bool,
+    /// Alert types shown in the alert bar while `life` runs.
     pub chips: Vec<AlertType>,
+    /// The current alert: active while Protect reports it, then the linger.
     pub life: Option<PopupLife>,
     pub muted: bool,
-    pub hd: bool,
+    pub quality: StreamQuality,
+    /// Qualities the camera offers (known once a stream was fetched).
+    pub qualities: Vec<StreamQuality>,
+    /// Quality to go back to when leaving full screen.
+    pub fs_quality: Option<StreamQuality>,
     pub call: Option<CallState>,
     pub mic_level: f32,
-    pub flash_until: u64,
     pub hovered: bool,
     pub surface: Option<Surface>,
     pub hwnd: HWND,
     pub opened_seq: u64,
-    /// Rect the user gave it by moving/resizing (alerts: remembered size per camera).
-    pub user_sized: bool,
+    /// Size the user gave it by resizing (kept until the window closes).
+    pub size: Option<(i32, i32)>,
+    /// Dragged out of the stack: stays where it was put.
+    pub floating: bool,
+    /// Where the app last put it (to tell the user's moves from its own).
+    pub placed: Rect,
+    anim: Option<Anim>,
     pub on_top: bool,
     pub fullscreen: Option<RECT>,
     /// Short message over the picture (e.g. "Snapshot saved") and when it goes.
@@ -80,10 +93,20 @@ struct Drag {
     panning: bool,
 }
 
+/// A slide to a new place in the stack.
+#[derive(Clone, Copy)]
+struct Anim {
+    from: Rect,
+    to: Rect,
+    start: u64,
+}
+
 pub type ViewRc = Rc<RefCell<View>>;
 
 const CLASS: &str = "PorchlightCamView";
 const TIMER_HOVER: usize = 1;
+const TIMER_ANIM: usize = 2;
+const ANIM_MS: u64 = 180;
 /// Controls hide this long after the mouse stops moving over the picture.
 const IDLE_HIDE_MS: u64 = 2600;
 const BORDER_DEFAULT: u32 = 0xFFFF_FFFF;
@@ -117,25 +140,30 @@ pub fn register() {
 }
 
 impl View {
-    pub fn new(id: u64, kind: Kind, camera_id: &str, camera_name: &str) -> View {
+    pub fn new(id: u64, permanent: bool, camera_id: &str, camera_name: &str) -> View {
         View {
             id,
-            kind,
+            permanent,
+            ring_opened: false,
             camera_id: camera_id.into(),
             camera_name: camera_name.into(),
             portrait: false,
             chips: vec![],
             life: None,
             muted: true,
-            hd: false,
+            quality: StreamQuality::Medium,
+            qualities: vec![],
+            fs_quality: None,
             call: None,
             mic_level: 0.0,
-            flash_until: 0,
             hovered: false,
             surface: None,
             hwnd: HWND::default(),
             opened_seq: 0,
-            user_sized: false,
+            size: None,
+            floating: false,
+            placed: Rect::new(0, 0, 0, 0),
+            anim: None,
             on_top: true,
             fullscreen: None,
             toast: None,
@@ -168,11 +196,8 @@ impl View {
     }
 
     fn st(&self, b: Btn) -> BtnState {
-        let pinned = self.life.as_ref().map(|l| l.pinned).unwrap_or(false);
         let on = match b {
-            Btn::Pin => pinned,
             Btn::OnTop => self.on_top,
-            Btn::Hd => self.hd,
             Btn::MuteMic => matches!(self.call, Some(CallState::InCall { mic_muted: true, .. })),
             Btn::Talk => matches!(self.call, Some(CallState::InCall { talking: true, .. })),
             _ => false,
@@ -183,6 +208,11 @@ impl View {
     /// Redraws the overlay (cheap: mpv only gets it when it changed).
     pub fn invalidate(&mut self) {
         self.render();
+    }
+
+    /// True while an alert's bar shows (active alert, or its linger).
+    pub fn alerting(&self) -> bool {
+        self.life.is_some() && !self.call_active()
     }
 
     fn render(&mut self) {
@@ -197,12 +227,11 @@ impl View {
         let bs = sc.px(34.0).max(22);
         let gap = sc.px(6.0);
         let ringing = matches!(self.call, Some(CallState::Ringing { .. }));
+        let alerting = self.alerting();
+        let zoomed = self.surface.as_ref().map(|s| s.zoom.is_zoomed()).unwrap_or(false);
+        // the alert bar along the bottom edge; the controls sit above it
+        let bar_h = if alerting { sc.px(26.0) } else { 0 };
 
-        // attention frames
-        if self.flash_until > now && (now / 400) % 2 == 0 {
-            let t = sc.px(4.0);
-            frame(&mut sc, ORANGE, t, 1.0);
-        }
         if ringing {
             let pulse = 0.55 + 0.45 * ((now % 1200) as f32 / 1200.0 * std::f32::consts::TAU).sin().abs();
             let t = sc.px(4.0);
@@ -210,19 +239,17 @@ impl View {
         }
         if controls {
             sc.grad(rect(0, 0, w, sc.px(78.0)), BLACK, 0.6, 0.0);
-            sc.grad(rect(0, h - sc.px(96.0), w, h), BLACK, 0.0, 0.7);
+            sc.grad(rect(0, h - bar_h - sc.px(96.0), w, h - bar_h), BLACK, 0.0, 0.7);
         }
 
-        // top row: close on the right, label on the left
+        // top row: close on the right, name (and call state) on the left
         let mut right_limit = w - pad;
         if controls {
             let r = rect(w - pad - bs, pad, w - pad, pad + bs);
             sc.icon_button(Btn::Close, r, glyph::CLOSE, self.st(Btn::Close));
             right_limit = r.left - gap;
         }
-        let pinned = self.life.as_ref().map(|l| l.pinned).unwrap_or(false);
-        let alerting = self.life.as_ref().map(|l| l.is_active()).unwrap_or(false);
-        if controls || self.kind != Kind::Wall || self.surface.as_ref().map(|s| s.zoom.is_zoomed()).unwrap_or(false) {
+        if controls || !self.permanent || call_active || zoomed {
             let mut chips: Vec<(String, u32, f32, u32)> = vec![];
             match &self.call {
                 Some(CallState::Ringing { .. }) => chips.push(("Ringing".into(), GREEN, 1.0, WHITE)),
@@ -230,11 +257,7 @@ impl View {
                     let t = now.saturating_sub(*since) / 1000;
                     chips.push((format!("On call {}:{:02}", t / 60, t % 60), GREEN, 1.0, WHITE));
                 }
-                _ => {
-                    for c in &self.chips {
-                        chips.push((c.chip().to_string(), AMBER, if alerting || pinned { 1.0 } else { 0.75 }, AMBER_TEXT));
-                    }
-                }
+                _ => {}
             }
             if let Some(z) = self.surface.as_ref().map(|s| s.zoom).filter(|z| z.is_zoomed()) {
                 chips.push((format!("{:.1}\u{00D7}", z.z), WHITE, 0.25, WHITE));
@@ -242,7 +265,7 @@ impl View {
             let name_font = Font::text(16.0 * s, 600);
             let chip_px = 12.0 * s;
             let cy = pad + bs / 2;
-            let dot = self.kind != Kind::Wall;
+            let dot = !self.permanent || call_active;
             let dot_w = if dot { sc.px(14.0) } else { 0 };
             let name_w = overlay::measure(&self.camera_name, name_font);
             let chip_ws: Vec<i32> = chips.iter().map(|c| overlay::measure(&c.0, Font::text(chip_px, 600)) + (chip_px * 1.3) as i32).collect();
@@ -255,7 +278,7 @@ impl View {
             }
             let mut x = x0;
             if dot {
-                let c = if call_active { overlay::GREEN_LIGHT } else if pinned { overlay::BLUE } else if alerting { AMBER } else { 0x9ca3af };
+                let c = if call_active { overlay::GREEN_LIGHT } else if alerting { ALERT_STRONG } else { 0x9ca3af };
                 let d = sc.px(8.0);
                 sc.fill(rect(x, cy - d / 2, x + d, cy - d / 2 + d), d, c, 1.0);
                 x += dot_w;
@@ -273,7 +296,7 @@ impl View {
         }
 
         // bottom: call controls (always while ringing / in a call) or the button bar
-        let by = h - pad - bs;
+        let by = h - bar_h - pad - bs;
         match &self.call {
             Some(CallState::Ringing { .. }) => {
                 let ph = sc.px(44.0);
@@ -317,45 +340,46 @@ impl View {
                 }
             }
             _ if controls => {
-                let keep_btn = if self.kind == Kind::Wall { Btn::OnTop } else { Btn::Pin };
+                let keep_btn = if self.permanent { Btn::OnTop } else { Btn::Pin };
                 let fs = if self.fullscreen.is_some() { glyph::BACK_TO_WINDOW } else { glyph::FULLSCREEN };
-                let pin_glyph = if keep_btn == Btn::Pin && pinned { glyph::PINNED } else { glyph::PIN };
-                let mut btns: Vec<(Btn, &str, u8)> = vec![
-                    (Btn::Snapshot, glyph::CAMERA, 4),
-                    (Btn::Mute, if self.muted { glyph::MUTE } else { glyph::VOLUME }, 5),
-                    (Btn::Hd, "HD", 3),
-                    (keep_btn, pin_glyph, 6),
-                    (Btn::FullScreen, fs, 2),
-                    (Btn::Open, glyph::GLOBE, 1),
+                let q = self.quality.label();
+                let qw = overlay::measure(q, Font::text(bs as f32 * 0.44, 700)) + sc.px(18.0);
+                let mut btns: Vec<(Btn, &str, u8, i32)> = vec![
+                    (Btn::Snapshot, glyph::CAMERA, 4, bs),
+                    (Btn::Mute, if self.muted { glyph::MUTE } else { glyph::VOLUME }, 5, bs),
+                    (Btn::Hd, q, 3, qw.max(bs)),
+                    (keep_btn, glyph::PIN, 6, bs),
+                    (Btn::FullScreen, fs, 2, bs),
+                    (Btn::Open, glyph::GLOBE, 1, bs),
                 ];
-                if self.surface.as_ref().map(|s| s.zoom.is_zoomed()).unwrap_or(false) {
-                    btns.insert(0, (Btn::ZoomReset, "1\u{00D7}", 7));
+                if zoomed {
+                    btns.insert(0, (Btn::ZoomReset, "1\u{00D7}", 7, bs));
                 }
                 let status_min = sc.px(70.0);
-                let keep = fit_by_priority(&btns.iter().map(|b| (bs, b.2)).collect::<Vec<_>>(), gap, w - 2 * pad - status_min);
-                let n = keep.len() as i32;
-                let mut x = w - pad - n * bs - (n - 1).max(0) * gap;
+                let keep = fit_by_priority(&btns.iter().map(|b| (b.3, b.2)).collect::<Vec<_>>(), gap, w - 2 * pad - status_min);
+                let total: i32 = keep.iter().map(|&i| btns[i].3).sum::<i32>() + (keep.len() as i32 - 1).max(0) * gap;
+                let mut x = w - pad - total;
                 let first_x = x;
                 for i in keep {
-                    let (b, g, _) = btns[i];
-                    let r = rect(x, by, x + bs, by + bs);
+                    let (b, g, _, bw) = btns[i];
+                    let r = rect(x, by, x + bw, by + bs);
                     if b == Btn::Hd || b == Btn::ZoomReset {
                         sc.label_button(b, r, g, self.st(b));
                     } else {
                         sc.icon_button(b, r, g, self.st(b));
                     }
-                    x += bs + gap;
+                    x += bw + gap;
                 }
-                // status on the left
+                // status on the left: a temporary window counts down, a permanent one is live
                 let status = match &self.life {
-                    Some(l) => l.status_text(now),
-                    None if self.surface.as_ref().map(|s| s.playing).unwrap_or(false) => "Live".into(),
-                    None => String::new(),
+                    Some(l) if !self.permanent => l.status_text(now),
+                    _ if self.surface.as_ref().map(|s| s.playing).unwrap_or(false) => "Live".into(),
+                    _ => String::new(),
                 };
                 if !status.is_empty() {
                     let f = Font::text(13.0 * s, 600);
                     let mut tx = pad + sc.px(4.0);
-                    if self.life.is_none() {
+                    if status == "Live" {
                         let d = sc.px(8.0);
                         sc.fill(rect(tx, by + bs / 2 - d / 2, tx + d, by + bs / 2 - d / 2 + d), d, overlay::RED, 1.0);
                         tx += sc.px(14.0);
@@ -366,11 +390,34 @@ impl View {
             _ => {}
         }
 
-        // alert countdown: a thin bar along the bottom edge
-        if let Some(l) = &self.life {
-            if !l.pinned && !l.is_active() && !call_active {
-                let f = l.linger_fraction().clamp(0.0, 1.0);
-                sc.fill(rect(0, h - sc.px(3.0), (w as f32 * f) as i32, h), 0, AMBER, 0.95);
+        // the alert bar: what was seen, and (temporary windows) how long until it closes
+        if alerting {
+            let top = h - bar_h;
+            sc.fill(rect(0, top, w, h), 0, ALERT_BAR, 1.0);
+            if let Some(l) = &self.life {
+                if !l.is_active() {
+                    let f = l.linger_fraction().clamp(0.0, 1.0);
+                    sc.fill(rect(0, top, (w as f32 * f) as i32, top + sc.px(3.0)), 0, ALERT_STRONG, 1.0);
+                }
+            }
+            let what = if self.chips.is_empty() { "Alert".to_string() } else { self.chips.iter().map(|c| c.label()).collect::<Vec<_>>().join(" \u{00B7} ") };
+            let f = Font::text(12.5 * s, 700);
+            let right = match &self.life {
+                Some(l) if l.is_active() => {
+                    let since = match l.phase {
+                        porchlight::core::lifecycle::Phase::Active { since_ms } => now.saturating_sub(since_ms) / 1000,
+                        _ => 0,
+                    };
+                    format!("{}:{:02}", since / 60, since % 60)
+                }
+                Some(l) if !self.permanent => l.status_text(now),
+                _ => String::new(),
+            };
+            let rf = Font::text(12.0 * s, 600);
+            let rw = if right.is_empty() { 0 } else { overlay::measure(&right, rf) + sc.px(10.0) };
+            sc.text(rect(pad, top, w - pad - rw, h), &what, f, ALERT_TEXT, 1.0, Align::Left, false);
+            if rw > 0 {
+                sc.text(rect(w - pad - rw, top, w - pad, h), &right, rf, ALERT_TEXT, 0.85, Align::Right, false);
             }
         }
         if let Some(n) = self.surface.as_ref().and_then(|s| s.notice.clone()) {
@@ -381,7 +428,7 @@ impl View {
                 let f = Font::text(13.5 * s, 600);
                 let tw = overlay::measure(t, f) + sc.px(28.0);
                 let th = sc.px(32.0);
-                let y = if controls { by - gap - th } else { h - pad - th };
+                let y = if controls { by - gap - th } else { h - bar_h - pad - th };
                 sc.fill(rect(w / 2 - tw / 2, y, w / 2 + tw / 2, y + th), th, BLACK, 0.72);
                 sc.text(rect(w / 2 - tw / 2, y, w / 2 + tw / 2, y + th), t, f, WHITE, 1.0, Align::Center, false);
             }
@@ -392,16 +439,10 @@ impl View {
         // window border colour (Windows 11) mirrors the state
         let border = if self.fullscreen.is_some() {
             BORDER_NONE
-        } else if self.flash_until > now {
-            ORANGE
         } else if call_active {
             GREEN
-        } else if pinned {
-            overlay::BLUE
         } else if alerting {
-            AMBER
-        } else if self.life.is_some() {
-            0x8a6a2e
+            ALERT_STRONG
         } else {
             BORDER_DEFAULT
         };
@@ -472,7 +513,76 @@ impl View {
     }
 
     fn topmost(&self) -> bool {
-        self.kind != Kind::Wall || self.on_top
+        !self.permanent || self.on_top
+    }
+
+    /// Makes an alert's window a permanent one: it stays after the alert and gets a taskbar button.
+    pub fn make_permanent(&mut self) {
+        if self.permanent {
+            return;
+        }
+        self.permanent = true;
+        unsafe {
+            let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32;
+            let ex = (ex & !WS_EX_TOOLWINDOW.0) | WS_EX_APPWINDOW.0;
+            SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, ex as isize);
+            add_taskbar_tab(self.hwnd);
+        }
+        self.render();
+    }
+
+    /// Moves the window to `to`: a short slide when it only changes place (unless the user
+    /// turned animations off in Windows), at once otherwise.
+    pub fn move_to(&mut self, to: Rect, animate: bool) {
+        self.placed = to;
+        if let Some(r) = self.fullscreen.as_mut() {
+            // full screen: where it goes back to
+            *r = RECT { left: to.x, top: to.y, right: to.right(), bottom: to.bottom() };
+            return;
+        }
+        let from = self.rect();
+        if from == to {
+            self.anim = None;
+            return;
+        }
+        let visible = unsafe { IsWindowVisible(self.hwnd).as_bool() };
+        if animate && visible && (from.w, from.h) == (to.w, to.h) && animations_on() {
+            let start = self.anim.map(|a| if a.to == to { a.start } else { mono_ms() }).unwrap_or_else(mono_ms);
+            let from = self.anim.filter(|a| a.to == to).map(|a| a.from).unwrap_or(from);
+            self.anim = Some(Anim { from, to, start });
+            unsafe {
+                SetTimer(self.hwnd, TIMER_ANIM, 10, None);
+            }
+            return;
+        }
+        self.anim = None;
+        unsafe {
+            let _ = KillTimer(self.hwnd, TIMER_ANIM);
+            let _ = SetWindowPos(self.hwnd, None, to.x, to.y, to.w, to.h, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        if (from.w, from.h) != (to.w, to.h) {
+            layout(self);
+        }
+    }
+
+    fn anim_step(&mut self) {
+        let Some(a) = self.anim else {
+            unsafe {
+                let _ = KillTimer(self.hwnd, TIMER_ANIM);
+            }
+            return;
+        };
+        let t = (mono_ms().saturating_sub(a.start) as f32 / ANIM_MS as f32).min(1.0);
+        let e = 1.0 - (1.0 - t).powi(3);
+        let x = a.from.x + ((a.to.x - a.from.x) as f32 * e).round() as i32;
+        let y = a.from.y + ((a.to.y - a.from.y) as f32 * e).round() as i32;
+        unsafe {
+            let _ = SetWindowPos(self.hwnd, None, x, y, 0, 0, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE);
+            if t >= 1.0 {
+                self.anim = None;
+                let _ = KillTimer(self.hwnd, TIMER_ANIM);
+            }
+        }
     }
 
     pub fn toggle_fullscreen(&mut self) {
@@ -564,10 +674,9 @@ fn set_corners(hwnd: HWND, round: bool) {
 }
 
 /// Creates the window (hidden) with its video. Call `show` after positioning.
-pub fn create(view: View, r: Rect, topmost: bool, _activate: bool) -> ViewRc {
-    // `activate`: show it focused (wall windows the user opened); alerts appear without focus
+pub fn create(view: View, r: Rect, topmost: bool) -> ViewRc {
     register();
-    let kind = view.kind;
+    let permanent = view.permanent;
     let portrait = view.portrait;
     let muted = view.muted;
     let name = view.camera_name.clone();
@@ -576,14 +685,13 @@ pub fn create(view: View, r: Rect, topmost: bool, _activate: bool) -> ViewRc {
         let hinst = GetModuleHandleW(None).unwrap();
         let cls = wide(CLASS);
         let title = wide(&name);
-        let mut ex = if kind == Kind::Wall { WS_EX_APPWINDOW } else { WS_EX_TOOLWINDOW };
+        // windows the user opened get a taskbar button; alert windows do not (until kept)
+        let mut ex = if permanent { WS_EX_APPWINDOW } else { WS_EX_TOOLWINDOW };
         if topmost {
             ex |= WS_EX_TOPMOST;
         }
-        let mut style = WS_POPUP | WS_CLIPCHILDREN;
-        if kind == Kind::Wall {
-            style |= WS_SYSMENU | WS_MINIMIZEBOX;
-        }
+        // a sizing frame so Windows resizes it from the edges (WM_NCCALCSIZE keeps it borderless)
+        let style = WS_POPUP | WS_CLIPCHILDREN | WS_THICKFRAME | WS_SYSMENU;
         let ptr = Rc::into_raw(rc.clone()) as *const std::ffi::c_void;
         let hwnd = CreateWindowExW(ex, PCWSTR(cls.as_ptr()), PCWSTR(title.as_ptr()), style, r.x, r.y, r.w, r.h, None, None, hinst, Some(ptr)).expect("create camera window");
         set_corners(hwnd, true);
@@ -592,6 +700,7 @@ pub fn create(view: View, r: Rect, topmost: bool, _activate: bool) -> ViewRc {
             let mut v = rc.borrow_mut();
             v.hwnd = hwnd;
             v.on_top = topmost;
+            v.placed = r;
             v.surface = Some(surface);
         }
         layout(&mut rc.borrow_mut());
@@ -617,6 +726,7 @@ pub fn destroy(rc: &ViewRc) {
     };
     unsafe {
         let _ = KillTimer(hwnd, TIMER_HOVER);
+        let _ = KillTimer(hwnd, TIMER_ANIM);
         let _ = DestroyWindow(hwnd);
     }
 }
@@ -659,6 +769,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
+    // no frame: the video reaches the window edge. Answered before borrowing the view, because
+    // our own SetWindowPos calls (full screen, slide-in) send it while the view is borrowed.
+    if msg == WM_NCCALCSIZE && wp.0 != 0 {
+        return LRESULT(0);
+    }
     let Some(rc) = view_of(hwnd) else { return DefWindowProcW(hwnd, msg, wp, lp) };
     let Ok(mut v) = rc.try_borrow_mut() else { return DefWindowProcW(hwnd, msg, wp, lp) };
     let id = v.id;
@@ -683,6 +798,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_TIMER if wp.0 == TIMER_HOVER => {
             v.hover_tick();
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == TIMER_ANIM => {
+            v.anim_step();
             LRESULT(0)
         }
         WM_NCHITTEST => {
@@ -823,7 +942,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             match wp.0 as u32 {
                 0x1B => {
                     if v.fullscreen.is_some() {
-                        v.toggle_fullscreen();
+                        // through the app, which also puts the quality back
+                        push(Cmd::Button { view: id, btn: Btn::FullScreen });
                     } else if v.surface.as_ref().map(|s| s.zoom.is_zoomed()).unwrap_or(false) {
                         if let Some(s) = &mut v.surface {
                             s.reset_zoom();
@@ -837,7 +957,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 0x28 => push(Cmd::Volume { view: id, up: false }),                          // Down
                 0x53 | 0x43 if !ctrl || wp.0 == 0x43 => push(Cmd::Button { view: id, btn: Btn::Snapshot }), // S, Ctrl+C
                 0x48 => push(Cmd::Button { view: id, btn: Btn::Hd }),                       // H
-                0x54 | 0x50 => push(Cmd::Button { view: id, btn: if v.kind == Kind::Wall { Btn::OnTop } else { Btn::Pin } }), // T, P
+                0x54 | 0x50 => push(Cmd::Button { view: id, btn: if v.permanent { Btn::OnTop } else { Btn::Pin } }), // T, P
                 0x30 | 0x60 => {
                     if let Some(s) = &mut v.surface {
                         s.reset_zoom();
@@ -865,18 +985,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         WM_MOVING => {
-            if v.kind == Kind::Wall {
+            // snap to the screen edges and the other camera windows
                 let r = &mut *(lp.0 as *mut RECT);
                 let cur = Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top);
-                let snapped = crate::app::ui_queue::snap_wall(hwnd, cur);
+                let snapped = crate::app::ui_queue::snap_window(hwnd, cur);
                 r.left = snapped.x;
                 r.top = snapped.y;
                 r.right = snapped.x + snapped.w;
                 r.bottom = snapped.y + snapped.h;
-                return LRESULT(1);
-            }
-            drop(v);
-            DefWindowProcW(hwnd, msg, wp, lp)
+            LRESULT(1)
         }
         WM_GETMINMAXINFO => {
             let mm = &mut *(lp.0 as *mut MINMAXINFO);
@@ -898,6 +1015,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         _ => {
             drop(v);
             DefWindowProcW(hwnd, msg, wp, lp)
+        }
+    }
+}
+
+/// False when the user turned off animations (Settings > Accessibility > Visual effects).
+fn animations_on() -> bool {
+    let mut on = windows::Win32::Foundation::BOOL(1);
+    unsafe {
+        let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+    }
+    on.as_bool()
+}
+
+/// Gives a window that had none a taskbar button.
+unsafe fn add_taskbar_tab(hwnd: HWND) {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{ITaskbarList, TaskbarList};
+    if let Ok(tb) = CoCreateInstance::<_, ITaskbarList>(&TaskbarList, None, CLSCTX_INPROC_SERVER) {
+        if tb.HrInit().is_ok() {
+            let _ = tb.AddTab(hwnd);
         }
     }
 }

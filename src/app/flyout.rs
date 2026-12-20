@@ -1,6 +1,6 @@
 //! The tray flyout (left-click on the tray icon): every camera with a recent picture. Click
 //! cameras to open or close their windows; the flyout stays open, so several open in a row.
-//! "All cameras" opens the viewer. Follows the Windows light/dark theme and accent colour.
+//! Before setup, a button opens Settings. Follows the Windows light/dark theme and accent colour.
 
 use crate::app::overlay::{font_handle, glyph, measure, Font};
 use crate::app::paint::G;
@@ -50,7 +50,6 @@ pub struct FlyState {
     pub cams: Vec<FlyCam>,
     pub status: String,
     pub status_kind: StatusKind,
-    pub viewer_open: bool,
     pub snooze: Option<String>,
     pub any_open: bool,
     /// Not set up yet: the big button opens Settings.
@@ -60,7 +59,7 @@ pub struct FlyState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hit {
     Cam(usize),
-    All,
+    Setup,
     CloseAll,
     Snooze,
     History,
@@ -138,13 +137,14 @@ fn inside(r: &RECT, x: i32, y: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
-fn lay(n: usize, s: f32, max_h: i32) -> Lay {
+fn lay(n: usize, s: f32, max_h: i32, setup: bool) -> Lay {
     let w = px(360.0, s);
     let pad = px(14.0, s);
     let header_h = px(60.0, s);
     let all_top = header_h;
-    let all = rect(pad, all_top, w - pad, all_top + px(42.0, s));
-    let section_y = all.bottom + px(14.0, s);
+    // the accent button only before setup ("Set up Porchlight"); after that the cameras follow the header
+    let all = if setup { rect(pad, all_top, w - pad, all_top + px(42.0, s)) } else { rect(pad, all_top, w - pad, all_top) };
+    let section_y = all.bottom + px(if setup { 14.0 } else { 2.0 }, s);
     let rows_top = section_y + px(26.0, s);
     let row_h = px(62.0, s);
     let footer_h = px(56.0, s);
@@ -170,9 +170,9 @@ impl Fly {
         unsafe {
             let _ = GetClientRect(self.hwnd, &mut wr);
         }
-        let l = lay(self.state.cams.len(), self.s, i32::MAX);
+        let l = lay(self.state.cams.len(), self.s, i32::MAX, self.state.setup);
         if wr.bottom > 0 && wr.bottom < l.h {
-            lay(self.state.cams.len(), self.s, wr.bottom)
+            lay(self.state.cams.len(), self.s, wr.bottom, self.state.setup)
         } else {
             l
         }
@@ -185,8 +185,8 @@ impl Fly {
 
     fn hit(&self, x: i32, y: i32) -> Option<Hit> {
         let l = self.lay();
-        if inside(&l.all, x, y) {
-            return Some(Hit::All);
+        if self.state.setup && inside(&l.all, x, y) {
+            return Some(Hit::Setup);
         }
         if inside(&l.history, x, y) {
             return Some(Hit::History);
@@ -256,22 +256,18 @@ impl Fly {
             txt(r, gl, icon(16.0), p.text, DT_CENTER);
         }
 
-        // All cameras
-        let a = l.all;
-        let ac = if self.hover == Some(Hit::All) { crate::app::overlay::shade(p.accent, if p.dark { -0.08 } else { 0.1 }) } else { p.accent };
-        g.round_rect(a.left, a.top, a.right - a.left, a.bottom - a.top, 6.0 * s, ac, 255);
-        let label = if self.state.setup {
-            "Set up Porchlight"
-        } else if self.state.viewer_open {
-            "Close all cameras"
-        } else {
-            "All cameras"
-        };
-        let lf = em(14.0, 600);
-        let lw = measure(label, lf) + px(26.0, s);
-        let lx = (a.left + a.right) / 2 - lw / 2;
-        txt(rect(lx, a.top, lx + px(20.0, s), a.bottom), glyph::TILES, icon(16.0), p.on_accent, DT_LEFT);
-        txt(rect(lx + px(26.0, s), a.top, a.right, a.bottom), label, lf, p.on_accent, DT_LEFT);
+        // before setup: the way to Settings
+        if self.state.setup {
+            let a = l.all;
+            let ac = if self.hover == Some(Hit::Setup) { crate::app::overlay::shade(p.accent, if p.dark { -0.08 } else { 0.1 }) } else { p.accent };
+            g.round_rect(a.left, a.top, a.right - a.left, a.bottom - a.top, 6.0 * s, ac, 255);
+            let label = "Set up Porchlight";
+            let lf = em(14.0, 600);
+            let lw = measure(label, lf) + px(26.0, s);
+            let lx = (a.left + a.right) / 2 - lw / 2;
+            txt(rect(lx, a.top, lx + px(20.0, s), a.bottom), glyph::SETTINGS, icon(16.0), p.on_accent, DT_LEFT);
+            txt(rect(lx + px(26.0, s), a.top, a.right, a.bottom), label, lf, p.on_accent, DT_LEFT);
+        }
 
         // section label
         txt(rect(l.pad + px(2.0, s), l.section_y, l.w / 2, l.rows_top), "Cameras", em(12.0, 600), p.text_dim, left);
@@ -379,7 +375,7 @@ pub fn show(state: FlyState, anchor: Option<Rect>) {
     });
     let mon = crate::app::sys::monitors().into_iter().find(|m| m.full.intersects(&anchor)).unwrap_or_else(|| crate::app::sys::monitor_for(""));
     let s = crate::app::sys::scale_at(mon.work);
-    let l = lay(state.cams.len(), s, mon.work.h - px(24.0, s));
+    let l = lay(state.cams.len(), s, mon.work.h - px(24.0, s), state.setup);
     let r = flyout_rect(anchor, mon.work, l.w, l.h, px(12.0, s));
     let hwnd = FLY.with(|f| f.borrow().as_ref().map(|f| f.hwnd)).unwrap_or_else(|| unsafe {
         let hinst = GetModuleHandleW(None).unwrap();
@@ -550,8 +546,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                     0x1B => return Some(None),
                     0x28 if n > 0 => fly.focus = Some(fly.focus.map(|i| (i + 1).min(n - 1)).unwrap_or(0)),
                     0x26 if n > 0 => fly.focus = Some(fly.focus.map(|i| i.saturating_sub(1)).unwrap_or(0)),
-                    0x0D | 0x20 => return fly.focus.map(|i| Some(Hit::Cam(i))).or(Some(Some(Hit::All))),
-                    0x41 => return Some(Some(Hit::All)), // A
+                    0x0D | 0x20 => return fly.focus.map(|i| Some(Hit::Cam(i))).or(fly.state.setup.then_some(Some(Hit::Setup))),
                     _ => {}
                 }
                 // keep the focused row in view

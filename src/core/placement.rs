@@ -249,83 +249,178 @@ mod tests {
     }
 }
 
-/// Tiles for the all-camera viewer: landscape cameras in a grid on the left, portrait cameras
-/// (doorbells) in a column on the right. Returns (landscape rects, portrait rects).
-pub fn viewer_grid(area: Rect, landscape: usize, portrait: usize, gap: i32) -> (Vec<Rect>, Vec<Rect>) {
-    let mut land = vec![];
-    let mut port = vec![];
-    if landscape + portrait == 0 || area.w <= 0 || area.h <= 0 {
-        return (land, port);
-    }
-    // portrait column: each tile 3:4, stacked; width so they fill the height
-    let mut col_w = 0;
-    if portrait > 0 {
-        let tile_h = (area.h - gap * (portrait as i32 - 1)) / portrait as i32;
-        col_w = (tile_h * 3 / 4).min(if landscape > 0 { area.w / 3 } else { area.w });
-        let tile_h = if landscape > 0 { tile_h } else { (area.h - gap * (portrait as i32 - 1)) / portrait as i32 };
-        let x = area.right() - col_w;
-        for i in 0..portrait {
-            port.push(Rect::new(x, area.y + i as i32 * (tile_h + gap), col_w, tile_h));
+/// The screen corner camera windows stack from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    #[default]
+    BottomRight,
+}
+
+impl Corner {
+    pub const ALL: [Corner; 4] = [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft, Corner::BottomRight];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Corner::TopLeft => "Top left",
+            Corner::TopRight => "Top right",
+            Corner::BottomLeft => "Bottom left",
+            Corner::BottomRight => "Bottom right",
         }
     }
-    if landscape > 0 {
-        let w = area.w - if portrait > 0 { col_w + gap } else { 0 };
-        // the column count that shows the most picture (16:9 video letterboxed in each tile)
-        let shown = |cols: usize| -> i64 {
-            let rows = landscape.div_ceil(cols);
-            let tw = ((w - gap * (cols as i32 - 1)) / cols as i32).max(1) as f64;
-            let th = ((area.h - gap * (rows as i32 - 1)) / rows as i32).max(1) as f64;
-            let (vw, vh) = if tw / th > 16.0 / 9.0 { (th * 16.0 / 9.0, th) } else { (tw, tw * 9.0 / 16.0) };
-            (vw * vh) as i64 * landscape as i64
-        };
-        let cols = (1..=landscape).max_by_key(|&c| (shown(c), usize::MAX - c)).unwrap_or(1);
-        let rows = landscape.div_ceil(cols);
-        let tw = (w - gap * (cols as i32 - 1)) / cols as i32;
-        let th = (area.h - gap * (rows as i32 - 1)) / rows as i32;
-        for i in 0..landscape {
-            let (r, c) = (i / cols, i % cols);
-            land.push(Rect::new(area.x + c as i32 * (tw + gap), area.y + r as i32 * (th + gap), tw, th));
-        }
+
+    fn right(self) -> bool {
+        matches!(self, Corner::TopRight | Corner::BottomRight)
     }
-    (land, port)
+
+    fn bottom(self) -> bool {
+        matches!(self, Corner::BottomLeft | Corner::BottomRight)
+    }
+}
+
+/// Where stacked windows go, in stack order: the first sits in `corner` of `work`, the next
+/// ones stack away from it (upward from a bottom corner, downward from a top one), `gap` apart.
+/// When the next window does not fit in the column, a new column starts toward the centre,
+/// as wide as the widest window of the column before. Closing a window and laying the stack
+/// out again closes its gap: positions follow from the order alone.
+pub fn stack_rects(work: Rect, corner: Corner, sizes: &[(i32, i32)], gap: i32) -> Vec<Rect> {
+    let mut out = Vec::with_capacity(sizes.len());
+    let (mut col_off, mut col_w, mut y_off) = (0, 0, 0);
+    let avail_h = (work.h - 2 * gap).max(1);
+    for &(w, h) in sizes {
+        let w = w.clamp(1, (work.w - 2 * gap).max(1));
+        let h = h.clamp(1, avail_h);
+        if y_off > 0 && y_off + h > avail_h {
+            col_off += col_w + gap;
+            col_w = 0;
+            y_off = 0;
+        }
+        // past the far edge: start over at the corner (windows overlap rather than leave the screen)
+        if col_off + w > work.w - 2 * gap {
+            col_off = 0;
+        }
+        let x = if corner.right() { work.right() - gap - col_off - w } else { work.x + gap + col_off };
+        let y = if corner.bottom() { work.bottom() - gap - y_off - h } else { work.y + gap + y_off };
+        out.push(Rect::new(x, y, w, h));
+        y_off += h + gap;
+        col_w = col_w.max(w);
+    }
+    out
+}
+
+/// How a window's move or resize changes its place: a new size keeps it in the stack (laid out
+/// again with that size); a move alone takes it out of the stack, where it stays put.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveOutcome {
+    Unchanged,
+    Resized,
+    DraggedOut,
+}
+
+pub fn classify_move(before: Rect, after: Rect, tolerance: i32) -> MoveOutcome {
+    if (before.w - after.w).abs() > tolerance || (before.h - after.h).abs() > tolerance {
+        MoveOutcome::Resized
+    } else if (before.x - after.x).abs() > tolerance || (before.y - after.y).abs() > tolerance {
+        MoveOutcome::DraggedOut
+    } else {
+        MoveOutcome::Unchanged
+    }
 }
 
 #[cfg(test)]
-mod grid_tests {
+mod stack_tests {
     use super::*;
 
-    #[test]
-    fn six_plus_doorbell() {
-        let area = Rect::new(0, 0, 1600, 700);
-        let (l, p) = viewer_grid(area, 6, 1, 4);
-        assert_eq!(l.len(), 6);
-        assert_eq!(p.len(), 1);
-        // 2 x 3 shows more of 16:9 pictures here than 3 x 2
-        assert_eq!(l[0].y, l[1].y);
-        assert!(l[2].y > l[0].y);
-        assert_eq!(l[2].x, l[0].x);
-        // a wide area with 6: 3 x 2
-        let (w, _) = viewer_grid(Rect::new(0, 0, 1920, 720), 6, 0, 0);
-        assert_eq!(w[0].y, w[2].y);
-        let mut all = l.clone();
-        all.extend(p.clone());
-        for i in 0..all.len() {
-            assert!(area.contains_rect(&all[i]), "{:?}", all[i]);
-            for j in i + 1..all.len() {
-                assert!(!all[i].intersects(&all[j]));
-            }
-        }
-        assert!(p[0].h > p[0].w);
+    const WORK: Rect = Rect { x: 0, y: 0, w: 1920, h: 1040 };
+    const S: (i32, i32) = (480, 270);
+
+    fn no_overlaps(rs: &[Rect]) -> bool {
+        (0..rs.len()).all(|i| (i + 1..rs.len()).all(|j| !rs[i].intersects(&rs[j])))
     }
 
     #[test]
-    fn only_landscape_or_only_portrait() {
-        let area = Rect::new(0, 0, 1920, 1080);
-        let (l, p) = viewer_grid(area, 4, 0, 0);
-        assert_eq!((l.len(), p.len()), (4, 0));
-        assert_eq!(l[0].w, 960);
-        let (l, p) = viewer_grid(area, 0, 2, 0);
-        assert_eq!((l.len(), p.len()), (0, 2));
-        assert!(viewer_grid(area, 0, 0, 0).0.is_empty());
+    fn each_corner_stacks_away_from_it() {
+        let g = 12;
+        let br = stack_rects(WORK, Corner::BottomRight, &[S, S], g);
+        assert_eq!(br[0], Rect::new(1920 - 12 - 480, 1040 - 12 - 270, 480, 270));
+        assert_eq!(br[1].y, br[0].y - 270 - 12);
+        assert_eq!(br[1].x, br[0].x);
+        let bl = stack_rects(WORK, Corner::BottomLeft, &[S, S], g);
+        assert_eq!((bl[0].x, bl[0].bottom()), (12, 1028));
+        assert!(bl[1].y < bl[0].y);
+        let tr = stack_rects(WORK, Corner::TopRight, &[S, S], g);
+        assert_eq!((tr[0].right(), tr[0].y), (1908, 12));
+        assert_eq!(tr[1].y, 12 + 270 + 12);
+        let tl = stack_rects(WORK, Corner::TopLeft, &[S, S], g);
+        assert_eq!((tl[0].x, tl[0].y), (12, 12));
+        assert!(tl[1].y > tl[0].y);
+        for v in [&br, &bl, &tr, &tl] {
+            assert!(no_overlaps(v));
+            assert!(v.iter().all(|r| WORK.contains_rect(r)));
+        }
+    }
+
+    #[test]
+    fn full_column_starts_a_new_one_toward_the_centre() {
+        // 1040 high: three 270-high windows fit (3 * 282 = 846), the fourth starts column two
+        let r = stack_rects(WORK, Corner::BottomRight, &[S, S, S, S], 12);
+        assert_eq!(r[2].x, r[0].x);
+        assert_eq!(r[3].x, r[0].x - 480 - 12);
+        assert_eq!(r[3].bottom(), 1028);
+        let l = stack_rects(WORK, Corner::TopLeft, &[S, S, S, S], 12);
+        assert_eq!(l[3].x, 12 + 480 + 12);
+        assert_eq!(l[3].y, 12);
+        // a wide window widens its column, so the next column clears it
+        let m = stack_rects(WORK, Corner::BottomRight, &[(640, 360), S, S, S], 12);
+        assert!(no_overlaps(&m), "{m:?}");
+    }
+
+    #[test]
+    fn closing_a_window_closes_its_gap_and_keeps_the_order() {
+        let sizes = [S, (320, 427), S];
+        let before = stack_rects(WORK, Corner::BottomRight, &sizes, 12);
+        // the middle one (a doorbell) closes: the third slides down into its place
+        let after = stack_rects(WORK, Corner::BottomRight, &[sizes[0], sizes[2]], 12);
+        assert_eq!(after[0], before[0]);
+        assert_eq!(after[1].bottom(), before[1].bottom());
+        assert!(after[1].y > before[2].y);
+        // reopening appends it at the end of the stack, at its normal size
+        let reopened = stack_rects(WORK, Corner::BottomRight, &[sizes[0], sizes[2], (320, 427)], 12);
+        assert_eq!(reopened[1], after[1]);
+        assert_eq!(reopened[2].bottom(), after[1].y - 12);
+    }
+
+    #[test]
+    fn resized_windows_restack_and_monitors_offset() {
+        let r = stack_rects(WORK, Corner::BottomRight, &[(800, 450), S], 12);
+        assert_eq!(r[1].bottom(), r[0].y - 12);
+        assert_eq!(r[1].right(), r[0].right());
+        let left = Rect::new(-1920, 0, 1920, 1040);
+        let r = stack_rects(left, Corner::BottomRight, &[S], 12);
+        assert_eq!(r[0].right(), -12);
+        // a window too big for the screen is clamped
+        let r = stack_rects(Rect::new(0, 0, 800, 600), Corner::TopLeft, &[(3000, 2000)], 10);
+        assert!(Rect::new(0, 0, 800, 600).contains_rect(&r[0]));
+    }
+
+    #[test]
+    fn moves_and_resizes_are_told_apart() {
+        let a = Rect::new(100, 100, 480, 270);
+        assert_eq!(classify_move(a, a, 2), MoveOutcome::Unchanged);
+        assert_eq!(classify_move(a, Rect::new(300, 50, 480, 270), 2), MoveOutcome::DraggedOut);
+        assert_eq!(classify_move(a, Rect::new(60, 80, 520, 292), 2), MoveOutcome::Resized);
+    }
+
+    #[test]
+    fn alert_limit_counts_only_temporary_windows() {
+        // the app passes only alert-opened windows: windows the user opened never count
+        let slot = |id, seq| PopupSlot { id, opened_seq: seq, pinned: false, busy: false };
+        let temps: Vec<_> = (1..=4).map(|i| slot(i, i)).collect();
+        assert_eq!(evict_for_new(&temps), Ok(None));
+        let five: Vec<_> = (1..=5).map(|i| slot(i, i)).collect();
+        assert_eq!(evict_for_new(&five), Ok(Some(1)));
     }
 }

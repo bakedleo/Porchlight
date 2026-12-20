@@ -33,7 +33,9 @@ pub fn fingerprint(cert: &[u8]) -> String {
 
 /// Formats a fingerprint as AB:CD:... for people.
 pub fn pretty_fp(fp: &str) -> String {
-    fp.as_bytes().chunks(2).map(|c| String::from_utf8_lossy(c).to_uppercase()).collect::<Vec<_>>().join(":")
+    // groups of four bytes, so the line can wrap in a narrow window
+    let bytes: Vec<String> = fp.as_bytes().chunks(2).map(|c| String::from_utf8_lossy(c).to_uppercase()).collect();
+    bytes.chunks(4).map(|g| g.join(":")).collect::<Vec<_>>().join(" ")
 }
 
 impl ServerCertVerifier for PinVerifier {

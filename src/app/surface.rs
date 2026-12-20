@@ -1,5 +1,5 @@
 //! A live video area: a child window mpv draws into, the mpv player, the overlay drawn on top,
-//! digital zoom, and the reconnect / no-picture watchdog. Camera windows and the viewer's tiles
+//! digital zoom, and the reconnect / no-picture watchdog. Camera windows
 //! each own one.
 //!
 //! The video window is disabled, so mouse input goes to its parent (the camera window or tile),
@@ -53,8 +53,6 @@ pub struct Surface {
     pub aspect: f64,
     pub w: i32,
     pub h: i32,
-    /// Crop the picture a little to fill the area (viewer tiles), when the shapes are close.
-    pub fill: bool,
     last_ass: String,
     wake: Box<Wake>,
 }
@@ -110,7 +108,6 @@ impl Surface {
             aspect,
             w: 10,
             h: 10,
-            fill: false,
             last_ass: String::new(),
             wake,
         };
@@ -259,10 +256,6 @@ impl Surface {
 
     pub fn apply_zoom(&self) {
         if let Some(p) = &self.player {
-            if self.fill {
-                let r = (self.w as f64 / self.h.max(1) as f64) / self.aspect.max(0.1);
-                p.set("panscan", if (0.72..1.38).contains(&r) { "1.0" } else { "0.0" });
-            }
             let (z, x, y) = self.zoom.mpv();
             p.set("video-zoom", &format!("{z:.4}"));
             p.set("video-pan-x", &format!("{x:.5}"));

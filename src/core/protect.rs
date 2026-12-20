@@ -3,6 +3,7 @@
 
 use crate::core::model::{types_for_event, AlertType, Camera, Channel, ProtectEvent};
 use anyhow::{anyhow, bail, Result};
+use crate::core::rules::StreamQuality;
 use serde_json::Value;
 use std::io::Read;
 
@@ -186,12 +187,32 @@ pub fn private_camera(c: &Value) -> Option<Camera> {
     })
 }
 
-/// RTSPS URL for a private-API camera: channel 0 = high, 1 = medium, 2 = low.
-pub fn private_stream_url(cam: &Camera, host: &str, port: u16, high: bool) -> Option<String> {
-    let enabled: Vec<&Channel> = cam.channels.iter().filter(|c| c.rtsp_enabled && c.rtsp_alias.is_some()).collect();
-    let ch = if high { enabled.first() } else { enabled.last() }?;
+/// The quality a private-API channel carries: channel 0 = high, 1 = medium, 2 = low.
+pub fn channel_quality(ch: &Channel) -> StreamQuality {
+    match ch.id {
+        0 => StreamQuality::High,
+        1 => StreamQuality::Medium,
+        _ => StreamQuality::Low,
+    }
+}
+
+/// The qualities a private-API camera has RTSP turned on for.
+pub fn private_qualities(cam: &Camera) -> Vec<StreamQuality> {
+    StreamQuality::ALL.into_iter().filter(|q| cam.channels.iter().any(|c| c.rtsp_enabled && c.rtsp_alias.is_some() && channel_quality(c) == *q)).collect()
+}
+
+/// RTSPS URL for a private-API camera: `want` if its RTSP is on, else the nearest quality that is.
+pub fn private_stream_url(cam: &Camera, host: &str, port: u16, want: StreamQuality) -> Option<(StreamQuality, String)> {
     let bare = host.split(':').next().unwrap_or(host);
-    Some(format!("rtsps://{bare}:{port}/{}?enableSrtp", ch.rtsp_alias.as_ref()?))
+    want.preference().into_iter().find_map(|q| {
+        let ch = cam.channels.iter().find(|c| c.rtsp_enabled && channel_quality(c) == q)?;
+        Some((q, format!("rtsps://{bare}:{port}/{}?enableSrtp", ch.rtsp_alias.as_ref()?)))
+    })
+}
+
+/// Qualities with a URL in a `rtsps-stream` response.
+pub fn public_qualities(json: &str) -> Vec<StreamQuality> {
+    StreamQuality::ALL.into_iter().filter(|q| public_stream_url(json, q.key()).is_some()).collect()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -338,6 +359,7 @@ mod tests {
         let j = r#"{"high":"rtsps://192.168.1.1:7441/abc?enableSrtp","medium":null,"low":"rtsps://192.168.1.1:7441/xyz?enableSrtp"}"#;
         assert_eq!(public_stream_url(j, "low").unwrap(), "rtsps://192.168.1.1:7441/xyz?enableSrtp");
         assert!(public_stream_url(j, "medium").is_none());
+        assert_eq!(public_qualities(j), vec![StreamQuality::Low, StreamQuality::High]);
         let t = public_talkback(r#"{"url":"rtp://192.168.1.100:7004","codec":"opus","samplingRate":24000,"bitsPerSample":16}"#).unwrap();
         assert_eq!(t, TalkbackSession { url: "rtp://192.168.1.100:7004".into(), codec: "opus".into(), sampling_rate: 24000 });
     }
@@ -391,8 +413,11 @@ mod tests {
         let b = private_bootstrap(&j.to_string()).unwrap();
         assert_eq!(b.last_update_id, "u0");
         let c = &b.cameras[0];
-        assert_eq!(private_stream_url(c, "192.168.1.1", b.rtsps_port, false).unwrap(), "rtsps://192.168.1.1:7441/LO?enableSrtp");
-        assert_eq!(private_stream_url(c, "192.168.1.1:443", 7441, true).unwrap(), "rtsps://192.168.1.1:7441/HI?enableSrtp");
+        assert_eq!(private_stream_url(c, "192.168.1.1", b.rtsps_port, StreamQuality::Low).unwrap(), (StreamQuality::Low, "rtsps://192.168.1.1:7441/LO?enableSrtp".to_string()));
+        assert_eq!(private_stream_url(c, "192.168.1.1:443", 7441, StreamQuality::High).unwrap().1, "rtsps://192.168.1.1:7441/HI?enableSrtp");
+        // medium is off on this camera: the nearest one that is on is used, and cycling skips it
+        assert_eq!(private_stream_url(c, "h", 7441, StreamQuality::Medium).unwrap().0, StreamQuality::Low);
+        assert_eq!(private_qualities(c), vec![StreamQuality::Low, StreamQuality::High]);
         assert!(!c.is_portrait());
     }
 }

@@ -1,6 +1,7 @@
 //! The settings file (%AppData%\Porchlight\settings.json). Secrets are stored DPAPI-encrypted
 //! (base64) by the app; this module only holds the shape, defaults and export/import.
 
+use crate::core::placement::Corner;
 use crate::core::rules::{default_rules, Rule};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -30,66 +31,24 @@ pub struct Connection {
     pub pinned: BTreeMap<String, String>,
 }
 
+/// Camera windows: where they stack and how big they open. (Read from the old "popups" group.)
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct Popups {
+pub struct Windows {
     /// Monitor device name (\\.\DISPLAY2); empty = primary.
     pub monitor: String,
+    pub corner: Corner,
+    /// Width of a landscape camera window, in 96-dpi pixels (doorbells open narrower).
     pub default_width: i32,
     pub gap: i32,
-    /// Remembered popup size per camera id (w, h) in physical pixels.
-    pub sizes: BTreeMap<String, (i32, i32)>,
-    /// If the camera is already on the wall / viewer, flash its tile instead of opening a popup.
-    pub flash_wall_instead: bool,
-    /// Play a short chime when a popup opens (rules can override).
+    /// Play a short chime when an alert opens a window (rules can override).
     pub chime: bool,
 }
 
-impl Default for Popups {
+impl Default for Windows {
     fn default() -> Self {
-        Popups { monitor: String::new(), default_width: 480, gap: 12, sizes: BTreeMap::new(), flash_wall_instead: true, chime: false }
+        Windows { monitor: String::new(), corner: Corner::BottomRight, default_width: 480, gap: 12, chime: false }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct WallWindow {
-    pub camera: String,
-    pub x: i32,
-    pub y: i32,
-    pub w: i32,
-    pub h: i32,
-    pub hd: bool,
-    /// Stays above other windows.
-    pub on_top: bool,
-}
-
-impl Default for WallWindow {
-    fn default() -> Self {
-        WallWindow { camera: String::new(), x: 0, y: 0, w: 0, h: 0, hd: false, on_top: true }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Layout {
-    pub name: String,
-    pub windows: Vec<WallWindow>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Wall {
-    pub layouts: Vec<Layout>,
-    /// The windows open right now (restored at start if `open_at_start`).
-    pub current: Vec<WallWindow>,
-    pub open_at_start: bool,
-    /// All-camera viewer window rect (x, y, w, h), 0 = centred default.
-    pub viewer_rect: (i32, i32, i32, i32),
-    /// Camera order in the all-camera viewer; empty = Protect's order.
-    pub viewer_order: Vec<String>,
-    /// The viewer stays above other windows.
-    pub viewer_on_top: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -137,8 +96,6 @@ impl Default for Doorbell {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Hotkeys {
-    pub all_cameras: String,
-    pub wall: String,
     pub dismiss: String,
     pub snooze: String,
     pub answer: String,
@@ -147,8 +104,6 @@ pub struct Hotkeys {
 impl Default for Hotkeys {
     fn default() -> Self {
         Hotkeys {
-            all_cameras: "Ctrl+Alt+V".into(),
-            wall: "Ctrl+Alt+W".into(),
             dismiss: "Ctrl+Alt+D".into(),
             snooze: "Ctrl+Alt+S".into(),
             answer: "Ctrl+Alt+A".into(),
@@ -218,8 +173,8 @@ pub struct Settings {
     pub version: u32,
     pub connection: Connection,
     pub rules: Vec<Rule>,
-    pub popups: Popups,
-    pub wall: Wall,
+    #[serde(alias = "popups")]
+    pub windows: Windows,
     pub doorbell: Doorbell,
     pub hotkeys: Hotkeys,
     pub updates: Updates,
@@ -236,8 +191,7 @@ impl Default for Settings {
             version: 1,
             connection: Connection::default(),
             rules: default_rules(),
-            popups: Popups::default(),
-            wall: Wall::default(),
+            windows: Windows::default(),
             doorbell: Doorbell::default(),
             hotkeys: Hotkeys::default(),
             updates: Updates::default(),
@@ -250,6 +204,7 @@ impl Default for Settings {
 
 impl Settings {
     pub fn from_json(s: &str) -> anyhow::Result<Settings> {
+        // groups of older versions (camera wall, all-camera viewer) are ignored, and dropped on save
         Ok(serde_json::from_str(s)?)
     }
 
@@ -287,9 +242,10 @@ mod tests {
     fn empty_file_gives_defaults() {
         let s = Settings::from_json("{}").unwrap();
         assert_eq!(s.rules.len(), 2);
-        assert_eq!(s.popups.default_width, 480);
+        assert_eq!(s.windows.default_width, 480);
+        assert_eq!(s.windows.corner, Corner::BottomRight);
         assert_eq!(s.doorbell.ring_timeout_s, 30);
-        assert_eq!(s.hotkeys.all_cameras, "Ctrl+Alt+V");
+        assert_eq!(s.hotkeys.dismiss, "Ctrl+Alt+D");
     }
 
     #[test]
@@ -308,10 +264,31 @@ mod tests {
     }
 
     #[test]
+    fn settings_from_1_0_move_over() {
+        let old = r#"{"version":1,"popups":{"monitor":"\\\\.\\DISPLAY2","defaultWidth":560,"gap":8,"sizes":{"cam":[500,320]},"flashWallInstead":true,"chime":true},
+            "wall":{"layouts":[{"name":"Night","windows":[]}],"current":[{"camera":"cam","x":1,"y":2,"w":3,"h":4}],"openAtStart":true,"viewerRect":[10,20,800,450],"viewerOrder":["b","a"],"viewerOnTop":true},
+            "viewer":{"rect":[1,2,3,4]},
+            "hotkeys":{"allCameras":"Ctrl+Alt+V","wall":"Ctrl+Alt+W"},
+            "rules":[{"name":"r","types":["person"],"action":"popup","stream":"low"}]}"#;
+        let s = Settings::from_json(old).unwrap();
+        assert_eq!(s.windows.default_width, 560);
+        assert_eq!(s.windows.gap, 8);
+        assert!(s.windows.chime);
+        assert_eq!(s.windows.monitor, r"\\.\DISPLAY2");
+        assert_eq!(s.windows.corner, Corner::BottomRight);
+        assert_eq!(s.hotkeys.dismiss, "Ctrl+Alt+D");
+        assert_eq!(s.rules.len(), 1);
+        // written back without the old groups
+        let json = s.to_json();
+        assert!(!json.contains("\"wall\"") && !json.contains("popups") && !json.contains("layouts") && !json.contains("viewer") && !json.contains("allCameras"));
+        assert_eq!(Settings::from_json(&json).unwrap(), s);
+    }
+
+    #[test]
     fn roundtrip() {
         let mut s = Settings::default();
-        s.popups.sizes.insert("cam".into(), (500, 320));
-        s.wall.layouts.push(Layout { name: "Night".into(), windows: vec![WallWindow { camera: "cam".into(), x: 1, y: 2, w: 3, h: 4, hd: true, on_top: false }] });
+        s.windows.corner = Corner::TopLeft;
+        s.volumes.insert("cam".into(), 40);
         let back = Settings::from_json(&s.to_json()).unwrap();
         assert_eq!(back, s);
     }
