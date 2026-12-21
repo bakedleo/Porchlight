@@ -318,24 +318,54 @@ fn reg_read_string(key: HKEY, name: &str) -> Option<String> {
 /// When this copy was put in place by the installer, keeps the version shown in
 /// Apps and Features in step after a self-update (the updater swaps files in the install folder).
 pub fn sync_installed_version() {
+    if set_uninstall_values(&[("DisplayVersion", porchlight::VERSION), ("DisplayName", "Porchlight")]) {
+        log::info!("Apps and Features entry now shows {}", porchlight::VERSION);
+        // Windows caches an exe's icon by path: after an update it must look again
+        if let Ok(exe) = std::env::current_exe() {
+            crate::app::shortcuts::refresh(&exe);
+            crate::app::shortcuts::refresh_all();
+        }
+    }
+}
+
+/// The icon of Porchlight in the list of installed apps.
+pub fn set_installed_icon(ico: &std::path::Path) {
+    set_uninstall_values(&[("DisplayIcon", &ico.to_string_lossy())]);
+}
+
+/// The uninstaller Windows starts for this copy.
+pub fn installed_uninstaller() -> Option<PathBuf> {
+    let s = reg_string(HKEY_CURRENT_USER, UNINSTALL_KEY, "UninstallString")?;
+    let p = PathBuf::from(s.trim().trim_matches('"'));
+    let ours = p.file_name()?.to_string_lossy().to_lowercase();
+    (ours.starts_with("unins") && ours.ends_with(".exe")).then_some(p)
+}
+
+/// True when this exe is the one the installer put on this PC.
+pub fn is_installed_copy() -> bool {
+    let Some(loc) = reg_string(HKEY_CURRENT_USER, UNINSTALL_KEY, "InstallLocation").filter(|l| !l.is_empty()) else { return false };
+    PathBuf::from(loc.trim_end_matches('\\')).canonicalize().ok() == exe_dir().canonicalize().ok()
+}
+
+/// Writes values of the installer's entry in Windows; only from the installed copy, and only when
+/// one differs. True when written.
+fn set_uninstall_values(values: &[(&str, &str)]) -> bool {
+    if !is_installed_copy() || values.iter().all(|(n, v)| reg_string(HKEY_CURRENT_USER, UNINSTALL_KEY, n).as_deref() == Some(*v)) {
+        return false;
+    }
     unsafe {
         let mut key = HKEY::default();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(UNINSTALL_KEY), 0, KEY_READ | KEY_SET_VALUE, &mut key).is_err() {
-            return; // portable copy
+        if RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(UNINSTALL_KEY), 0, KEY_SET_VALUE, &mut key).is_err() {
+            return false;
         }
-        let loc = reg_read_string(key, "InstallLocation").unwrap_or_default();
-        let here = exe_dir();
-        let same = !loc.is_empty() && PathBuf::from(loc.trim_end_matches('\\')).canonicalize().ok() == here.canonicalize().ok();
-        if same && reg_read_string(key, "DisplayVersion").as_deref() != Some(porchlight::VERSION) {
-            for (name, value) in [("DisplayVersion", porchlight::VERSION.to_string()), ("DisplayName", "Porchlight".to_string())] {
-                let v = wide(&value);
-                let bytes = std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 2);
-                let _ = RegSetValueExW(key, &HSTRING::from(name), 0, REG_SZ, Some(bytes));
-            }
-            log::info!("Apps and Features entry now shows {}", porchlight::VERSION);
+        for (name, value) in values {
+            let v = wide(value);
+            let bytes = std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 2);
+            let _ = RegSetValueExW(key, &HSTRING::from(*name), 0, REG_SZ, Some(bytes));
         }
         let _ = RegCloseKey(key);
     }
+    true
 }
 
 /// Reads a string value under `root\path` (None if missing).
@@ -427,4 +457,33 @@ pub fn set_title_bar(hwnd: windows::Win32::Foundation::HWND, dark: bool, bg: u32
     set(DWMWA_USE_IMMERSIVE_DARK_MODE, dark as u32);
     set(DWMWA_CAPTION_COLOR, crate::app::overlay::colorref(bg).0);
     set(DWMWA_TEXT_COLOR, crate::app::overlay::colorref(text).0);
+}
+
+static STEP: std::sync::Mutex<&str> = std::sync::Mutex::new("");
+
+/// Notes what closing down is doing, for the log if it hangs.
+pub fn closing(step: &'static str) {
+    if let Ok(mut s) = STEP.lock() {
+        *s = step;
+    }
+}
+
+/// Ends the process in 3 seconds if closing down has not done so by then.
+pub fn end_soon() {
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        log::error!("closing hung ({}); ending the process", STEP.lock().map(|s| *s).unwrap_or(""));
+        end_process();
+    });
+}
+
+/// Ends the process once everything is saved and closed. A normal exit runs the unload code of
+/// every DLL, and one of them can block there for good: the process stays and keeps the exe locked.
+pub fn end_process() -> ! {
+    use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+    log::logger().flush();
+    unsafe {
+        let _ = TerminateProcess(GetCurrentProcess(), 0);
+    }
+    std::process::exit(0)
 }

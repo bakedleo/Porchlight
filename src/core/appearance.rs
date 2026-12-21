@@ -32,7 +32,7 @@ pub struct Appearance {
 
 impl Default for Appearance {
     fn default() -> Self {
-        Appearance { theme: ThemeMode::Windows, icon: ICONS[0].id.into(), scheme: DEFAULT_SCHEME.into(), match_icon: true }
+        Appearance { theme: ThemeMode::Windows, icon: ICONS[0].id.into(), scheme: DEFAULT_SCHEME.into(), match_icon: false }
     }
 }
 
@@ -228,7 +228,7 @@ mod tests {
 
     #[test]
     fn scheme_follows_the_icon_while_matched() {
-        let mut a = Appearance { icon: "peach".into(), scheme: "ice".into(), ..Default::default() };
+        let mut a = Appearance { icon: "peach".into(), scheme: "ice".into(), match_icon: true, ..Default::default() };
         assert_eq!(a.seed(), Some(icon_style("peach").seed));
         a.match_icon = false;
         assert_eq!(a.seed(), Some(icon_style("ice").seed));

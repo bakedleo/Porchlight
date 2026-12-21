@@ -141,6 +141,9 @@ impl App {
         theme::set_appearance(&settings.appearance);
         tray::icon_changed();
         let demo = args.demo;
+        if !demo {
+            crate::app::shortcuts::sync(theme::icon());
+        }
         let cfg = if demo { ConnConfig::default() } else { conn_config(&settings) };
         let client = Client::start(rt.clone(), cfg, to_ui);
         let mut app = App {
@@ -1452,6 +1455,7 @@ impl App {
 
     /// Shows the current theme, colours and icon everywhere.
     pub fn restyle(&mut self) {
+        crate::app::shortcuts::sync(theme::icon());
         tray::icon_changed();
         flyout::retheme();
         for rc in self.views.values() {
@@ -1764,8 +1768,9 @@ impl App {
         match updater::install(version, &extra) {
             Ok(true) => {
                 log::info!("new version started; exiting");
+                sys::end_soon();
                 self.shutdown();
-                std::process::exit(0);
+                sys::end_process();
             }
             Ok(false) => {
                 self.settings.updates.bad_versions.push(version.to_string());
@@ -1880,21 +1885,31 @@ impl App {
     }
 
     pub fn shutdown(&mut self) {
+        use slint::ComponentHandle;
+        let _ = self.settings_win.as_ref().map(|w| w.hide());
+        let _ = self.history_win.as_ref().map(|w| w.hide());
+        sys::closing("sound");
         self.ring = None;
+        self.sound = None;
         self.talk = None;
         self.mic_test = None;
+        sys::closing("camera windows");
         let ids: Vec<u64> = self.views.keys().copied().collect();
         for id in ids {
             if let Some(rc) = self.views.remove(&id) {
                 camview::destroy(&rc);
             }
         }
+        sys::closing("tray icon");
         tray::remove();
     }
 
     pub fn quit(&mut self) {
+        log::info!("quitting");
         self.save();
+        sys::end_soon();
         self.shutdown();
+        sys::closing("event loop");
         let _ = slint::quit_event_loop();
     }
 }

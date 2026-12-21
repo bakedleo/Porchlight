@@ -214,7 +214,7 @@ export component SettingsWindow inherits Window {
 
     // appearance
     in-out property <int> theme-index;
-    in-out property <bool> match-icon: true;
+    in-out property <bool> match-icon;
     in-out property <int> scheme-index;
     in property <[string]> scheme-names;
     in property <[IconTile]> icons;
@@ -708,7 +708,7 @@ export component SettingsWindow inherits Window {
                     }
                     Rectangle { height: 10px; }
                     SectionTitle { text: "Icon"; }
-                    Hint { text: "Used in the notification area, on Porchlight's windows and on their taskbar buttons."; }
+                    Hint { text: "Used in the notification area, on Porchlight's windows and shortcuts, and on the taskbar."; }
                     Card {
                         // preview: large, and at notification area size on a light and a dark taskbar
                         height: 92px;

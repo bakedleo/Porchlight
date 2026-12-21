@@ -22,6 +22,7 @@ mod app {
     pub mod paint;
     pub mod theme;
     pub mod toast;
+    pub mod shortcuts;
     pub mod state;
     pub mod surface;
     pub mod slotmark;
@@ -116,6 +117,7 @@ fn main() {
             std::mem::forget(_m);
         }
         app::updater::cleanup_old();
+        app::shortcuts::update_uninstaller();
         app::sys::sync_installed_version();
     }
 
@@ -161,10 +163,13 @@ fn main() {
     }
     state.borrow_mut().shutdown();
     log::info!("Porchlight stopped");
+    app::sys::closing("app state");
     drop(state);
+    app::sys::closing("network");
     if let Ok(rt) = Arc::try_unwrap(rt) {
         rt.shutdown_timeout(std::time::Duration::from_millis(500));
     }
+    app::sys::end_process();
 }
 
 /// Test hook: `--script "2000:menu=20,4000:traymenu,6000:hotkey=3"` queues commands at

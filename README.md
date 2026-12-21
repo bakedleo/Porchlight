@@ -82,9 +82,10 @@ from, and it talks only to your console.
 - **Alert history**: the last 200 alerts with a picture, grouped by day, filtered by camera
   or kind. Click one to watch that camera live.
 - **Appearance** (*Settings → Appearance*): follow the Windows theme (the default), or always
-  light or dark. Pick one of 15 icons for the notification area, the windows and their taskbar
-  buttons. Each icon has a color scheme, which follows the icon unless you turn that off and
-  pick another. The *Default* scheme is neutral, with your Windows accent color.
+  light or dark. Pick one of 15 icons for the notification area, the windows, the taskbar, and the
+  Start menu and desktop shortcuts. (The program file itself keeps the Original icon, so Task
+  Manager shows that one.) Colors are neutral with your Windows accent
+  color; you can pick the color scheme of any icon, or have the colors match the icon you pick.
 - **Hotkeys** you can change (Ctrl+Alt+D close alert windows, Ctrl+Alt+S snooze, Ctrl+Alt+A
   answer), and an option to start with Windows.
 - **Secure by default**: the console certificate is pinned the first time Porchlight connects

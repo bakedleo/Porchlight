@@ -1,7 +1,7 @@
 //! The settings file (%AppData%\Porchlight\settings.json). Secrets are stored DPAPI-encrypted
 //! (base64) by the app; this module only holds the shape, defaults and export/import.
 
-use crate::core::appearance::Appearance;
+use crate::core::appearance::{Appearance, DEFAULT_SCHEME};
 use crate::core::placement::Corner;
 use crate::core::rules::{default_rules, Rule};
 use serde::{Deserialize, Serialize};
@@ -211,8 +211,9 @@ impl Default for Settings {
     }
 }
 
-/// Format of settings.json: 2 since 1.1.1 (ring time default 10 s).
-pub const SETTINGS_VERSION: u32 = 2;
+/// Format of settings.json: 2 since 1.1.1 (ring time default 10 s), 3 since
+/// 1.2.0-m2 (colour scheme no longer follows the icon by default).
+pub const SETTINGS_VERSION: u32 = 3;
 
 impl Settings {
     pub fn from_json(s: &str) -> anyhow::Result<Settings> {
@@ -223,6 +224,14 @@ impl Settings {
             // default moves with it, any other choice stays
             if s.doorbell.ring_timeout_s == 30 {
                 s.doorbell.ring_timeout_s = 10;
+            }
+        }
+        if s.version < 3 {
+            // 1.2.0-m1 matched the colours to the icon by default. A scheme other than "default" means
+            // the user has used the switch, so that choice stays; the icon and theme always do.
+            let a = &mut s.appearance;
+            if a.match_icon && a.scheme == DEFAULT_SCHEME {
+                a.match_icon = false;
             }
         }
         s.version = SETTINGS_VERSION;
@@ -292,9 +301,25 @@ mod tests {
         let s = Settings::from_json(old).unwrap();
         assert_eq!(s.appearance, Appearance::default());
         assert_eq!(s.appearance.theme, ThemeMode::Windows);
-        assert_eq!((s.appearance.icon.as_str(), s.appearance.match_icon), ("original", true));
+        assert_eq!((s.appearance.icon.as_str(), s.appearance.match_icon), ("original", false));
+        assert_eq!(s.appearance.seed(), None);
         assert!(s.camera_order.is_empty() && s.hidden_cameras.is_empty());
         assert_eq!((s.windows.default_width, s.doorbell.ring_timeout_s, s.volumes["a"]), (560, 30, 40));
+    }
+
+    #[test]
+    fn m1_default_of_matching_the_icon_goes_away() {
+        let load = |a: &str, v: u32| Settings::from_json(&format!(r#"{{"version":{v},"appearance":{a}}}"#)).unwrap().appearance;
+        let untouched = load(r#"{"theme":"windows","icon":"original","scheme":"default","matchIcon":true}"#, 2);
+        assert_eq!(untouched, Appearance::default());
+        // a picked icon and theme stay
+        let picked = load(r#"{"theme":"dark","icon":"neon","scheme":"default","matchIcon":true}"#, 2);
+        assert_eq!((picked.theme, picked.icon.as_str(), picked.match_icon), (ThemeMode::Dark, "neon", false));
+        // turned off and on again, or turned on in this version: a choice, stays
+        assert!(load(r#"{"icon":"neon","scheme":"honey","matchIcon":true}"#, 2).match_icon);
+        assert!(load(r#"{"icon":"neon","scheme":"default","matchIcon":true}"#, 3).match_icon);
+        // matching off with a scheme of its own stays
+        assert_eq!(load(r#"{"scheme":"honey","matchIcon":false}"#, 2).scheme, "honey");
     }
 
     #[test]

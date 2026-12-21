@@ -33,6 +33,16 @@ New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item target\release\porchlight.exe $stage
 Copy-Item (Join-Path $MpvDir "libmpv-2.dll") $stage
 Copy-Item README.md, LICENSE $stage
+# The uninstaller program goes into the zip too, so that an in-app update can replace the installed one
+$iscc = Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"
+if (-not (Test-Path $iscc)) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+$numeric = ($version -split "-")[0]
+$un = Join-Path $dist "uninstaller"
+& $iscc /Qp "/DAppVer=$version" "/DFileVer=$numeric" "/DOutDir=$un" (Join-Path $repo "installer\uninstaller.iss")
+if ($LASTEXITCODE) { throw "uninstaller build failed" }
+Start-Process (Join-Path $un "uninstaller-build.exe") -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$un\app`"" -Wait
+Copy-Item (Join-Path $un "app\unins000.exe") (Join-Path $stage "uninstaller.bin")
+
 $zipName = "porchlight-windows-x64.zip"
 $zip = Join-Path $dist $zipName
 Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -CompressionLevel Optimal
@@ -43,9 +53,6 @@ if (-not (Test-Path "$zip.minisig")) { throw "signing failed" }
 Write-Host "dist ready: $zipName  sha256 $hash"
 
 # Per-user installer (Inno Setup); version info needs plain numbers
-$iscc = Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"
-if (-not (Test-Path $iscc)) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
-$numeric = ($version -split "-")[0]
 & $iscc /Qp "/DAppVer=$version" "/DFileVer=$numeric" "/DSrcDir=$stage" "/DOutDir=$dist" (Join-Path $repo "installer\porchlight.iss")
 if ($LASTEXITCODE) { throw "installer build failed" }
 $setup = Join-Path $dist "porchlight-setup-x64.exe"

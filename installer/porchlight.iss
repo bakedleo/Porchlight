@@ -72,6 +72,7 @@ Filename: "{sys}\taskkill.exe"; Parameters: "/IM porchlight.exe /F"; Flags: runh
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\*.old"
+Type: filesandordirs; Name: "{app}\icons"
 Type: dirifempty; Name: "{app}"
 
 [Code]
