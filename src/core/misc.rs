@@ -114,6 +114,9 @@ pub struct HistoryEntry {
     pub types: Vec<AlertType>,
     /// What happened: "Popup", "Toast", "Missed ring", "Answered", "Snoozed"...
     pub outcome: String,
+    /// When it ended, once known.
+    #[serde(default)]
+    pub end_ms: Option<i64>,
     /// Path of its picture.
     #[serde(default)]
     pub thumbnail: Option<String>,
@@ -131,6 +134,18 @@ pub struct History {
 }
 
 impl History {
+    /// The camera's running alert is over.
+    pub fn set_end(&mut self, camera: &str, end_ms: i64) {
+        // (a ring is a moment; it may have come during the alert)
+        let ring = |e: &HistoryEntry| e.types == [AlertType::DoorbellRing];
+        if let Some(e) = self.items.iter_mut().find(|e| e.camera_id == camera && !ring(e)) {
+            if e.end_ms.is_none() {
+                e.end_ms = Some(end_ms);
+                self.dirty = true;
+            }
+        }
+    }
+
     pub fn new(cap: usize) -> Self {
         History { cap, dirty: false, items: VecDeque::new() }
     }
@@ -233,6 +248,7 @@ mod tests {
         let mut h = History::new(200);
         for i in 0..250 {
             h.push(HistoryEntry {
+                end_ms: None,
                 when_ms: i,
                 camera_id: format!("c{}", i % 3),
                 camera_name: String::new(),
@@ -250,7 +266,7 @@ mod tests {
 
     #[test]
     fn history_survives_a_restart() {
-        let e = |ms, cam: &str, outcome: &str| HistoryEntry { when_ms: ms, camera_id: cam.into(), camera_name: "Cam \"é\"".into(), types: vec![AlertType::Person], outcome: outcome.into(), thumbnail: None };
+        let e = |ms, cam: &str, outcome: &str| HistoryEntry { end_ms: None, when_ms: ms, camera_id: cam.into(), camera_name: "Cam \"é\"".into(), types: vec![AlertType::Person], outcome: outcome.into(), thumbnail: None };
         let mut h = History::new(3);
         assert!(!h.take_changed());
         for i in 0..4 {

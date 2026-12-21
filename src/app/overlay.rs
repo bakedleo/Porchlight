@@ -28,6 +28,12 @@ pub enum Btn {
     OnTop,
     ZoomReset,
     BackToStack,
+    PlayPause,
+    /// The time line of a recording.
+    Seek,
+    SaveClip,
+    /// From a recording to the live picture.
+    Live,
 }
 
 pub mod glyph {
@@ -49,6 +55,9 @@ pub mod glyph {
     pub const POWER: &str = "\u{E7E8}";
     pub const QUIET: &str = "\u{E708}";
     pub const CHECK: &str = "\u{E73E}";
+    pub const PLAY: &str = "\u{E768}";
+    pub const PAUSE: &str = "\u{E769}";
+    pub const SAVE: &str = "\u{E74E}";
     pub const CLOSE_ALL: &str = "\u{E894}";
 }
 

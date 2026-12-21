@@ -274,6 +274,29 @@ impl Session {
         }
     }
 
+    /// Signs a console account in at the same address, with the same certificate check.
+    pub async fn sign_in(&self, user: &str, pass: &str) -> Result<Session> {
+        let pins = self.video_tls.as_ref().map(|t| t.0.clone()).unwrap_or_default();
+        login_private(&self.host, http_client(pins)?, user, pass).await
+    }
+
+    /// Whether a signed-in account may use Protect.
+    pub async fn check_access(&self) -> Result<()> {
+        let r = self.req(reqwest::Method::GET, "/proxy/protect/api/bootstrap").send().await?;
+        match r.status().as_u16() {
+            200 => Ok(()),
+            401 | 403 => bail!("the console account has no access to Protect"),
+            s => bail!("the console answered HTTP {s}"),
+        }
+    }
+
+    /// The camera's recording from `from` to `to` (ms) as an MP4. (Private API; signed-in accounts only.)
+    pub async fn recording(&self, camera: &str, from: i64, to: i64) -> Result<reqwest::Response> {
+        let path = format!("/proxy/protect/api/video/export?camera={camera}&start={from}&end={to}&channel=0");
+        let send = self.req(reqwest::Method::GET, &path).timeout(Duration::from_secs(600)).send();
+        tokio::time::timeout(Duration::from_secs(40), send).await.map_err(|_| anyhow!("the console took too long"))?.map_err(|_| anyhow!("the console did not answer"))
+    }
+
     /// Link to open the camera in the Protect web app.
     pub fn web_url(&self, camera: &str) -> String {
         format!("{}/protect/devices/{}", self.base(), camera)
@@ -455,6 +478,11 @@ async fn login_private(addr: &str, http: reqwest::Client, user: &str, pass: &str
     let r = req.send().await?;
     if r.status().as_u16() == 401 || r.status().as_u16() == 403 {
         bail!("the console refused the username or password");
+    }
+    match r.status().as_u16() {
+        429 => bail!("too many sign-ins; the console wants a few minutes' rest"),
+        499 => bail!("this account needs two-step verification; use a local account without it"),
+        _ => {}
     }
     if !r.status().is_success() {
         bail!("login: HTTP {}", r.status());

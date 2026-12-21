@@ -31,6 +31,17 @@ thread_local! {
     static FALLBACK: RefCell<HashMap<isize, Scene>> = RefCell::new(HashMap::new());
 }
 
+/// Where a recording's playback is.
+#[derive(Default)]
+pub struct ClipPlay {
+    pub pos: f64,
+    pub duration: f64,
+    pub paused: bool,
+    pub ended: bool,
+    /// Why it cannot be played (taken by the window).
+    pub error: Option<String>,
+}
+
 struct Wake {
     hwnd: isize,
     tag: usize,
@@ -55,6 +66,8 @@ pub struct Surface {
     pub aspect: f64,
     pub w: i32,
     pub h: i32,
+    /// Plays a recording instead of live video.
+    pub clip: Option<ClipPlay>,
     last_ass: String,
     wake: Box<Wake>,
 }
@@ -87,7 +100,7 @@ pub fn register() {
 impl Surface {
     /// Creates the video window inside `parent` and an idle player. mpv wakes `notify` with
     /// WM_MPV (wparam = `tag`) when it has events.
-    pub fn new(parent: HWND, notify: HWND, tag: usize, muted: bool, name: &str, aspect: f64) -> Surface {
+    pub fn new(parent: HWND, notify: HWND, tag: usize, muted: bool, name: &str, aspect: f64, clip: bool) -> Surface {
         register();
         let video = unsafe {
             let hinst = GetModuleHandleW(None).unwrap();
@@ -111,10 +124,12 @@ impl Surface {
             aspect,
             w: 10,
             h: 10,
+            clip: clip.then(ClipPlay::default),
             last_ass: String::new(),
             wake,
         };
-        match Player::new(video.0 as isize, &crate::app::mpv::live_options(muted)) {
+        let options = if clip { crate::app::mpv::clip_options(muted) } else { crate::app::mpv::live_options(muted) };
+        match Player::new(video.0 as isize, &options) {
             Ok(p) => {
                 p.set_wakeup(wakeup, &*s.wake as *const Wake as *mut std::ffi::c_void);
                 s.player = Some(p);
@@ -135,6 +150,52 @@ impl Surface {
             let _ = SetWindowPos(self.video, None, x, y, self.w, self.h, SWP_NOZORDER | SWP_NOACTIVATE);
         }
         self.apply_zoom();
+    }
+
+    pub fn play_clip(&mut self, data: std::sync::Arc<porchlight::core::clip::ClipData>) -> Result<()> {
+        self.waiting_since = Some(mono_ms());
+        self.player.as_mut().ok_or_else(|| anyhow::anyhow!("no video player"))?.play_clip(data)
+    }
+
+    /// Reads where the recording is. (Asked a few times a second while its window is open.)
+    pub fn poll_clip(&mut self) {
+        let (Some(c), Some(p)) = (&mut self.clip, &self.player) else { return };
+        if !self.playing {
+            return;
+        }
+        let num = |k: &str| p.get(k).and_then(|v| v.parse::<f64>().ok());
+        c.pos = num("time-pos").unwrap_or(c.pos);
+        c.duration = num("duration").unwrap_or(c.duration);
+        c.paused = p.get("pause").as_deref() == Some("yes");
+        c.ended = p.get("eof-reached").as_deref() == Some("yes");
+    }
+
+    pub fn toggle_pause(&mut self) {
+        self.poll_clip();
+        let (Some(c), Some(p)) = (&self.clip, &self.player) else { return };
+        if c.ended {
+            p.command(&["seek", "0", "absolute"]);
+            p.set("pause", "no");
+        } else {
+            p.set("pause", if c.paused { "no" } else { "yes" });
+        }
+        self.poll_clip();
+    }
+
+    /// To `seconds` of the recording, or that far from here.
+    pub fn seek(&mut self, seconds: f64, relative: bool) {
+        let (Some(c), Some(p)) = (&mut self.clip, &self.player) else { return };
+        if !self.playing {
+            return;
+        }
+        let to = (if relative { c.pos + seconds } else { seconds }).clamp(0.0, c.duration.max(0.0));
+        let was_ended = c.ended;
+        c.pos = to;
+        p.command(&["seek", &format!("{to:.2}"), "absolute"]);
+        if was_ended && to < c.duration - 0.5 {
+            c.ended = false;
+            p.set("pause", "no"); // mpv pauses at the end
+        }
     }
 
     /// Starts (or restarts) playback of a stream spec from the client.
@@ -196,6 +257,11 @@ impl Surface {
                     if let Some((reason, err)) = extra {
                         if reason == crate::app::mpv::END_REASON_ERROR || reason == crate::app::mpv::END_REASON_EOF {
                             let why = if reason == crate::app::mpv::END_REASON_ERROR { self.player.as_ref().map(|p| p.error_text(err)).unwrap_or_default() } else { "stream ended".into() };
+                            if let Some(c) = &mut self.clip {
+                                c.error = Some(why);
+                                self.waiting_since = None;
+                                continue;
+                            }
                             log::info!("{}: video stopped ({why}), retrying", self.name);
                             self.notice = Some(format!("Video lost ({why}). Retrying..."));
                             self.playing = false;
@@ -286,13 +352,13 @@ impl Surface {
     }
 
     /// Saves the current picture (full stream resolution) as a JPEG in `dir`.
-    pub fn snapshot(&self, dir: &Path) -> Result<PathBuf> {
+    pub fn snapshot(&self, dir: &Path, taken: chrono::DateTime<chrono::Local>) -> Result<PathBuf> {
         let Some(p) = &self.player else { bail!("no video") };
         if !self.playing {
             bail!("there is no picture yet");
         }
         let safe: String = self.name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
-        let path = dir.join(format!("{} {}.jpg", safe.trim(), chrono::Local::now().format("%Y-%m-%d %H.%M.%S")));
+        let path = dir.join(format!("{} {}.jpg", safe.trim(), taken.format("%Y-%m-%d %H.%M.%S")));
         p.command_ok(&["screenshot-to-file", &path.display().to_string(), "video"])?;
         if !path.exists() {
             bail!("mpv did not write the picture");

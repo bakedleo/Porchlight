@@ -9,6 +9,7 @@ use crate::app::overlay::{self, glyph, rect, Align, BtnState, Font, Scene, BLACK
 use crate::app::surface::{Surface, WM_MPV};
 use crate::app::sys::{mono_ms, wide};
 use crate::app::ui_queue::{push, Cmd};
+use porchlight::core::clip::{clock, ClipData};
 use porchlight::core::layout::{fit_by_priority, keep_aspect, Edge};
 use porchlight::core::lifecycle::PopupLife;
 use porchlight::core::model::AlertType;
@@ -16,6 +17,7 @@ use porchlight::core::placement::Rect;
 use porchlight::core::rules::StreamQuality;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -38,8 +40,24 @@ pub enum CallState {
     InCall { since: u64, mic_muted: bool, push_to_talk: bool, talking: bool },
 }
 
+/// The recording a window plays.
+pub struct Clip {
+    pub data: Arc<ClipData>,
+    /// Its time span (ms).
+    pub from: i64,
+    pub to: i64,
+    /// When the alert was, as shown in the window.
+    pub label: String,
+}
+
 pub struct View {
     pub id: u64,
+    /// Set for a window that plays a recording (always permanent, and not the camera's window).
+    pub clip: Option<Clip>,
+    /// Its recording could not be had, and the notice says so.
+    pub clip_over: bool,
+    /// "Save clip" is at work.
+    pub saving: bool,
     /// Opened by the user, or kept (moved, resized, pinned): stays until closed.
     /// Otherwise opened by an alert and closes when the alert's linger runs out.
     pub permanent: bool,
@@ -151,6 +169,9 @@ impl View {
     pub fn new(id: u64, permanent: bool, camera_id: &str, camera_name: &str) -> View {
         View {
             id,
+            clip: None,
+            clip_over: false,
+            saving: false,
             permanent,
             ring_opened: false,
             camera_id: camera_id.into(),
@@ -261,7 +282,11 @@ impl View {
             sc.icon_button(Btn::Close, r, glyph::CLOSE, self.st(Btn::Close));
             right_limit = r.left - gap;
         }
-        if controls || !self.permanent || call_active || zoomed {
+        let title = match &self.clip {
+            Some(c) => format!("{} \u{00B7} {}", self.camera_name, c.label),
+            None => self.camera_name.clone(),
+        };
+        if controls || !self.permanent || call_active || zoomed || self.clip.is_some() {
             let mut chips: Vec<(String, u32, f32, u32)> = vec![];
             match &self.call {
                 Some(CallState::Ringing { .. }) => chips.push(("Ringing".into(), GREEN, 1.0, WHITE)),
@@ -282,7 +307,7 @@ impl View {
             let cy = pad + bs / 2;
             let dot = !self.permanent || call_active;
             let dot_w = if dot { sc.px(14.0) } else { 0 };
-            let name_w = overlay::measure(&self.camera_name, name_font);
+            let name_w = overlay::measure(&title, name_font);
             let chip_ws: Vec<i32> = chips.iter().map(|c| overlay::measure(&c.0, Font::text(chip_px, 600)) + (chip_px * 1.3) as i32).collect();
             let mut total = dot_w + name_w + chip_ws.iter().map(|w| w + sc.px(6.0)).sum::<i32>();
             let x0 = pad + if controls { sc.px(4.0) } else { sc.px(10.0) };
@@ -299,7 +324,7 @@ impl View {
                 x += dot_w;
             }
             let room_for_name = (right_limit - x).max(0);
-            sc.text(rect(x, pad, x + name_w.min(room_for_name), pad + bs), &self.camera_name, name_font, name_c, 1.0, Align::Left, controls);
+            sc.text(rect(x, pad, x + name_w.min(room_for_name), pad + bs), &title, name_font, name_c, 1.0, Align::Left, controls);
             x += name_w.min(room_for_name) + sc.px(12.0);
             for (c, cw) in chips.iter().zip(chip_ws) {
                 if x + cw > right_limit {
@@ -355,6 +380,7 @@ impl View {
                     x += pw + gap;
                 }
             }
+            _ if controls && self.clip.is_some() => self.clip_controls(&mut sc, by, bs, pad, gap),
             _ if controls => {
                 let keep_btn = if self.permanent { Btn::OnTop } else { Btn::Pin };
                 let fs = if self.fullscreen.is_some() { glyph::BACK_TO_WINDOW } else { glyph::FULLSCREEN };
@@ -479,6 +505,87 @@ impl View {
         self.scene = Some(sc);
     }
 
+    /// The bottom of a recording's window: the time line, play, time, and the buttons.
+    fn clip_controls(&self, sc: &mut Scene, by: i32, bs: i32, pad: i32, gap: i32) {
+        let (Some(clip), Some(surf)) = (&self.clip, &self.surface) else { return };
+        let Some(play) = &surf.clip else { return };
+        let (w, s) = (sc.w, sc.s);
+        let fs = if self.fullscreen.is_some() { glyph::BACK_TO_WINDOW } else { glyph::FULLSCREEN };
+        let live = "Live";
+        let lw = overlay::measure(live, Font::text(bs as f32 * 0.44, 700)) + sc.px(18.0);
+        let btns: Vec<(Btn, &str, u8, i32)> = vec![
+            (Btn::Live, live, 3, lw.max(bs)),
+            (Btn::SaveClip, glyph::SAVE, 1, bs),
+            (Btn::Snapshot, glyph::CAMERA, 5, bs),
+            (Btn::Mute, if self.muted { glyph::MUTE } else { glyph::VOLUME }, 4, bs),
+            (Btn::OnTop, glyph::PIN, 6, bs),
+            (Btn::FullScreen, fs, 2, bs),
+        ];
+        let len = if play.duration > 0.0 { play.duration } else { (clip.to - clip.from) as f64 / 1000.0 };
+        let time = format!("{} / {}", clock(play.pos), clock(len));
+        let tf = Font::text(13.0 * s, 600);
+        let time_w = overlay::measure(&time, tf) + sc.px(6.0);
+        sc.icon_button(Btn::PlayPause, rect(pad, by, pad + bs, by + bs), if play.paused || play.ended { glyph::PLAY } else { glyph::PAUSE }, self.st(Btn::PlayPause));
+        let tx = pad + bs + gap;
+        sc.text(rect(tx, by, tx + time_w, by + bs), &time, tf, WHITE, 0.95, Align::Left, true);
+        let room = w - pad - (tx + time_w + gap);
+        let keep = fit_by_priority(&btns.iter().map(|b| (b.3, b.2)).collect::<Vec<_>>(), gap, room);
+        let total: i32 = keep.iter().map(|&i| btns[i].3).sum::<i32>() + (keep.len() as i32 - 1).max(0) * gap;
+        let mut x = w - pad - total;
+        for i in keep {
+            let (b, g, _, bw) = btns[i];
+            let r = rect(x, by, x + bw, by + bs);
+            if b == Btn::Live {
+                sc.label_button(b, r, g, self.st(b));
+            } else {
+                sc.icon_button(b, r, g, self.st(b));
+            }
+            x += bw + gap;
+        }
+        // the time line: what has arrived, and what was played
+        let (l, r) = (pad + sc.px(4.0), w - pad - sc.px(4.0));
+        let th = sc.px(4.0).max(3);
+        let y = by - sc.px(14.0);
+        let at = |f: f64| l + ((r - l) as f64 * f.clamp(0.0, 1.0)) as i32;
+        let p = clip.data.progress();
+        let have = if p.done { 1.0 } else { p.total.filter(|t| *t > 0).map(|t| p.len as f64 / t as f64).unwrap_or(0.0) };
+        let done = at(play.pos / len.max(0.1));
+        let accent = overlay::chrome().accent;
+        sc.fill(rect(l, y, r, y + th), th, WHITE, 0.28);
+        sc.fill(rect(l, y, at(have), y + th), th, WHITE, 0.3);
+        sc.fill(rect(l, y, done, y + th), th, accent, 1.0);
+        let st = self.st(Btn::Seek);
+        let d = sc.px(if st.hot || st.pressed { 14.0 } else { 10.0 });
+        sc.fill(rect(done - d / 2, y + th / 2 - d / 2, done - d / 2 + d, y + th / 2 - d / 2 + d), d, WHITE, 1.0);
+        sc.hits.push((Btn::Seek, rect(l - sc.px(4.0), y - sc.px(8.0), r + sc.px(4.0), y + th + sc.px(6.0))));
+    }
+
+    /// The mouse is at `x` on the time line.
+    fn seek_to_x(&mut self, x: i32) {
+        let Some(r) = self.scene.as_ref().and_then(|s| s.hits.iter().find(|(b, _)| *b == Btn::Seek).map(|(_, r)| *r)) else { return };
+        let edge = (4.0 * self.scale()) as i32;
+        let f = (x - r.left - edge) as f64 / (r.right - r.left - 2 * edge).max(1) as f64;
+        if let Some(s) = &mut self.surface {
+            let len = s.clip.as_ref().map(|c| c.duration).unwrap_or(0.0);
+            s.seek(f.clamp(0.0, 1.0) * len, false);
+        }
+        self.render();
+    }
+
+    pub fn toggle_pause(&mut self) {
+        if let Some(s) = &mut self.surface {
+            s.toggle_pause();
+        }
+        self.render();
+    }
+
+    /// The recording's own time of the picture on screen (now, for live video).
+    pub fn picture_time(&self) -> chrono::DateTime<chrono::Local> {
+        use chrono::TimeZone;
+        let t = self.clip.as_ref().map(|c| c.from + self.surface.as_ref().and_then(|s| s.clip.as_ref()).map(|p| (p.pos * 1000.0) as i64).unwrap_or(0));
+        t.and_then(|t| chrono::Local.timestamp_millis_opt(t).single()).unwrap_or_else(chrono::Local::now)
+    }
+
     pub fn rect(&self) -> Rect {
         let mut r = RECT::default();
         unsafe {
@@ -527,9 +634,30 @@ impl View {
     }
 
     pub fn tick_retry(&mut self, now: u64) {
+        if self.clip.is_some() {
+            self.tick_clip(now);
+            return;
+        }
         if let Some(s) = &mut self.surface {
             s.tick(now);
         }
+    }
+
+    fn tick_clip(&mut self, now: u64) {
+        let (Some(c), Some(s)) = (&self.clip, &mut self.surface) else { return };
+        if s.playing || self.clip_over {
+            return;
+        }
+        let p = c.data.progress();
+        s.notice = Some(match p.len {
+            0 => "Getting the recording...".to_string(),
+            n => format!("Loading the recording: {:.1} MB", n as f64 / 1e6),
+        });
+        if s.waiting_since.map(|t| p.done && now >= t + crate::app::surface::WATCHDOG_MS).unwrap_or(false) {
+            s.waiting_since = None;
+            push(Cmd::ClipFailed { view: self.id, error: "the video cannot be played".into(), part: false });
+        }
+        self.render();
     }
 
     pub fn set_on_top(&mut self, on: bool) {
@@ -666,7 +794,8 @@ impl View {
         let idle = now.saturating_sub(self.last_move) > IDLE_HIDE_MS;
         let over_button = inside && self.hot.is_some();
         let want = self.pressed.is_some() || self.drag.is_some() || (inside && (!idle || over_button)) || (!inside && now.saturating_sub(self.last_inside) < 400 && self.controls);
-        self.controls = want;
+        // (test hook: shows them without the mouse)
+        self.controls = want || std::env::var_os("PORCHLIGHT_CONTROLS").is_some();
         let hot = if inside {
             let mut cp = pt;
             unsafe {
@@ -678,6 +807,11 @@ impl View {
         };
         if self.pressed.is_none() {
             self.hot = hot;
+        }
+        if self.controls {
+            if let Some(s) = &mut self.surface {
+                s.poll_clip();
+            }
         }
         self.render();
     }
@@ -710,11 +844,16 @@ pub fn create(view: View, r: Rect, topmost: bool) -> ViewRc {
     let portrait = view.portrait;
     let muted = view.muted;
     let name = view.camera_name.clone();
+    let clip = view.clip.is_some();
+    let window_title = match &view.clip {
+        Some(c) => format!("{name} {}", c.label),
+        None => name.clone(),
+    };
     let rc = Rc::new(RefCell::new(view));
     unsafe {
         let hinst = GetModuleHandleW(None).unwrap();
         let cls = wide(CLASS);
-        let title = wide(&name);
+        let title = wide(&window_title);
         // windows the user opened get a taskbar button; alert windows do not (until kept)
         let mut ex = if permanent { WS_EX_APPWINDOW } else { WS_EX_TOOLWINDOW };
         if topmost {
@@ -726,7 +865,7 @@ pub fn create(view: View, r: Rect, topmost: bool) -> ViewRc {
         let hwnd = CreateWindowExW(ex, PCWSTR(cls.as_ptr()), PCWSTR(title.as_ptr()), style, r.x, r.y, r.w, r.h, None, None, hinst, Some(ptr)).expect("create camera window");
         set_corners(hwnd, true);
         crate::app::tray::set_window_icon(hwnd);
-        let surface = Surface::new(hwnd, hwnd, 0, muted, &name, if portrait { 0.75 } else { 16.0 / 9.0 });
+        let surface = Surface::new(hwnd, hwnd, 0, muted, &name, if portrait { 0.75 } else { 16.0 / 9.0 }, clip);
         {
             let mut v = rc.borrow_mut();
             v.hwnd = hwnd;
@@ -873,7 +1012,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let (x, y) = lparam_xy(lp);
             v.last_move = mono_ms();
             v.controls = true;
-            if let Some(mut d) = v.drag {
+            if v.pressed == Some(Btn::Seek) {
+                v.seek_to_x(x);
+            } else if let Some(mut d) = v.drag {
                 let mut sp = POINT { x, y };
                 let _ = ClientToScreen(hwnd, &mut sp);
                 let zoomed = v.surface.as_ref().map(|s| s.zoom.is_zoomed()).unwrap_or(false);
@@ -912,6 +1053,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         push(Cmd::Talk { view: id, down: true });
                     }
                     SetCapture(hwnd);
+                    if b == Btn::Seek {
+                        v.seek_to_x(x);
+                    }
                     v.render();
                 }
                 None if msg == WM_LBUTTONDBLCLK => {
@@ -936,7 +1080,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if pressed == Some(Btn::Talk) {
                 push(Cmd::Talk { view: id, down: false });
             } else if let (Some(p), Some(u)) = (pressed, up) {
-                if p == u {
+                if p == u && p != Btn::Seek {
                     push(Cmd::Button { view: id, btn: u });
                 }
             }
@@ -987,6 +1131,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 0x26 => push(Cmd::Volume { view: id, up: true }),                           // Up
                 0x28 => push(Cmd::Volume { view: id, up: false }),                          // Down
                 0x53 | 0x43 if !ctrl || wp.0 == 0x43 => push(Cmd::Button { view: id, btn: Btn::Snapshot }), // S, Ctrl+C
+                0x20 if v.clip.is_some() => v.toggle_pause(), // space
+                0x25 | 0x27 if v.clip.is_some() => {
+                    // left, right
+                    if let Some(s) = &mut v.surface {
+                        s.poll_clip();
+                        s.seek(if wp.0 == 0x25 { -5.0 } else { 5.0 }, true);
+                    }
+                    v.render();
+                }
                 0x48 => push(Cmd::Button { view: id, btn: Btn::Hd }),                       // H
                 0x54 | 0x50 => push(Cmd::Button { view: id, btn: if v.permanent { Btn::OnTop } else { Btn::Pin } }), // T, P
                 0x30 | 0x60 => {
@@ -1043,6 +1196,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_MPV => {
             let changed = v.surface.as_mut().map(|s| s.on_mpv()).unwrap_or(false);
+            if let Some(error) = v.surface.as_mut().and_then(|s| s.clip.as_mut()).and_then(|c| c.error.take()) {
+                push(Cmd::ClipFailed { view: id, error, part: false });
+            }
             if changed {
                 v.render();
             }

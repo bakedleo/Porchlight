@@ -20,6 +20,7 @@ mod app {
     pub mod flyout;
     pub mod overlay;
     pub mod paint;
+    pub mod recordings;
     pub mod theme;
     pub mod toast;
     pub mod shortcuts;
@@ -189,6 +190,7 @@ fn run_script(script: &str) {
             "traymenu" => push(Cmd::TrayMenu),
             "checkupdates" => push(Cmd::Ui(app::ui::UiAct::CheckUpdates)),
             "quit" => push(Cmd::Menu(99)),
+            "clip" => push(Cmd::Clip(arg.parse().unwrap_or(0))),
             "history" => push(Cmd::FillHistory(arg.parse().unwrap_or(10))),
             // stands in for the Windows theme; the app looks again when Windows sends WM_SETTINGCHANGE
             "wintheme" => std::env::set_var("PORCHLIGHT_THEME", arg),

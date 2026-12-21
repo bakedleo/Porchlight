@@ -80,8 +80,15 @@ from, and it talks only to your console.
   - A ring keeps ringing for 10 seconds by default (*Ring for* in *Doorbell and audio*);
     an unanswered ring is logged as missed.
 - **Alert history**: the last 200 alerts with a picture, grouped by day, filtered by camera
-  or kind. Click one to watch that camera live. It is kept across restarts and updates (in
+  or kind. Click one to play its recording (see *Recordings* below), or without a console
+  account to watch that camera live. It is kept across restarts and updates (in
   `%LocalAppData%\Porchlight`); *Clear* deletes it and its pictures.
+- **Recordings**: a clicked alert plays from 5 seconds before it to 5 seconds after it (at most
+  two minutes), in a camera window with a time line. The clip is streamed into memory and
+  plays as it arrives; nothing is written to disk.
+  - *Save clip* (the disk button, or right-click) writes it as an MP4 where you choose.
+  - Keys: Space pauses, Left / Right skip 5 seconds, and the ones of the camera windows.
+  - When there is no recording to be had, the camera opens live and says why.
 - **Appearance** (*Settings → Appearance*): follow the Windows theme (the default), or always
   light or dark. Pick one of 15 icons for the notification area, the windows, the taskbar, and the
   Start menu and desktop shortcuts. (The program file itself keeps the Original icon, so Task
@@ -132,6 +139,12 @@ from, and it talks only to your console.
      certificate ever changes, Porchlight refuses to connect until you press *Forget
      certificates*. That only happens after a console reset or a certificate replacement.
 5. Optional: under *General*, turn on *Start with Windows*.
+6. Optional, for **recordings**: Protect's API keys cannot fetch recordings, so this needs a
+   console account too. In UniFi OS add an admin with *local access only* (no two-step
+   verification) and the *view-only* role for Protect. Enter its name and password under
+   *Settings → Connection → Recordings* and press *Save and connect*. Porchlight uses it for
+   recordings only. They come from the interface Protect's own web page uses, which is not
+   documented, so a Protect update can break them; alerts and live video would go on.
 
 ### Watching from away (VPN)
 

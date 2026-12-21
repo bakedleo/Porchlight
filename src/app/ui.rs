@@ -43,7 +43,7 @@ pub enum UiAct {
     Import,
     OpenLogFolder,
     SettingsClosed,
-    HistoryOpen(String),
+    HistoryOpen(String, i64),
     HistoryClear,
     HistoryFilter,
     BrowseSnapshots,
@@ -416,6 +416,7 @@ impl App {
         let fps: Vec<String> = self.settings.connection.pinned.iter().map(|(h, f)| format!("{h}: {}", crate::app::tls::pretty_fp(f))).collect();
         w.set_fingerprints(s(&if fps.is_empty() { "No certificate pinned yet. The first one seen is trusted and remembered.".to_string() } else { fps.join("\n") }));
         w.set_hk_status(s(&self.hotkey_status));
+        w.set_rec_status(s(&self.rec_status));
     }
 
     pub fn settings_open(&self) -> bool {
@@ -447,7 +448,7 @@ impl App {
             match HistoryWindow::new() {
                 Ok(w) => {
                     w.global::<Look>().set_icon_font(s(crate::app::overlay::icon_face()));
-                    w.on_open_camera(|id| q(UiAct::HistoryOpen(id.to_string())));
+                    w.on_open_entry(|id, when| q(UiAct::HistoryOpen(id.to_string(), when.parse().unwrap_or(0))));
                     w.on_filter_changed(|| q(UiAct::HistoryFilter));
                     w.on_clear(|| q(UiAct::HistoryClear));
                     self.history_win = Some(w);
@@ -534,12 +535,14 @@ impl App {
                 first_of_day: first,
                 camera: s(&e.camera_name),
                 camera_id: s(&e.camera_id),
+                when: s(&e.when_ms.to_string()),
                 types: s(&if e.types.is_empty() { "Motion".to_string() } else { e.types.iter().map(|t| t.label()).collect::<Vec<_>>().join(", ") }),
                 outcome: s(&e.outcome),
                 has_thumb: img.is_some(),
                 thumb: img.unwrap_or_default(),
             });
         }
+        w.set_recordings(self.can_play_recordings());
         w.set_total(self.history.iter().count() as i32);
         w.set_rows(ModelRc::new(VecModel::from(rows)));
     }
@@ -564,7 +567,9 @@ impl App {
                 }
                 c.username = w.get_username().trim().to_string();
                 let pw = w.get_password().to_string();
-                if !pw.is_empty() {
+                if c.username.is_empty() {
+                    c.password_enc.clear();
+                } else if !pw.is_empty() {
                     c.password_enc = sys::protect(&pw).unwrap_or_default();
                 }
                 w.set_api_key(s(""));
@@ -572,6 +577,10 @@ impl App {
                 w.set_api_key_saved(!c.api_key_enc.is_empty());
                 w.set_password_saved(!c.password_enc.is_empty());
                 self.save();
+                self.recordings = crate::app::state::make_recordings(&self.settings);
+                self.check_recordings = self.settings.connection.auth == AuthMode::ApiKey;
+                self.rec_status.clear();
+                self.refresh_history();
                 if !self.args.demo {
                     self.client.reconfigure(conn_config(&self.settings));
                 }
@@ -799,11 +808,7 @@ impl App {
                     w.set_mic_testing(false);
                 }
             }
-            UiAct::HistoryOpen(id) => {
-                if !id.is_empty() {
-                    self.open_live(&id);
-                }
-            }
+            UiAct::HistoryOpen(id, when) => self.open_entry(&id, when),
             UiAct::HistoryFilter => self.refresh_history(),
             UiAct::BrowseSnapshots => {
                 if let Some(p) = sys::folder_dialog("Save snapshots to") {

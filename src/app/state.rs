@@ -6,11 +6,13 @@ use crate::app::audio::{self, Mic, Sound};
 use crate::app::camview::{self, Btn, CallState, View, ViewRc};
 use crate::app::client::StreamPick;
 use crate::app::client::{Client, ConnConfig, ConnStatus, ToUi};
+use crate::app::recordings::Recordings;
 use crate::app::sys::{self, mono_ms, now_ms};
 use crate::app::theme;
 use crate::app::tray::{self, MenuItem, Status};
 use crate::app::ui_queue::{post, Cmd, StackInfo, STACK, WIN_RECTS, WORK_AREAS};
 use crate::app::updater::{self, UpdateMsg};
+use porchlight::core::clip::{clip_range, ClipData};
 use porchlight::core::events::{AlertChange, AlertRuns, EventEngine, Left};
 use porchlight::core::lifecycle::{PopupLife, Tick};
 use porchlight::core::misc::{parse_hotkey, History, HistoryEntry, MISSED, RINGING};
@@ -110,6 +112,13 @@ pub struct App {
     last_toast_camera: Option<String>,
     pub hotkey_status: String,
     last_ring: HashMap<String, u64>,
+    pub recordings: Recordings,
+    /// How the account for recordings did when last tried, for Settings.
+    pub rec_status: String,
+    /// Settings were saved: try that account once connected.
+    pub check_recordings: bool,
+    /// The hint about recordings was shown.
+    clip_hinted: bool,
     pub args: Args,
     started: u64,
     after_update_signalled: bool,
@@ -154,7 +163,12 @@ impl App {
         }
         let cfg = if demo { ConnConfig::default() } else { conn_config(&settings) };
         let client = Client::start(rt.clone(), cfg, to_ui);
+        let recordings = make_recordings(&settings);
         let mut app = App {
+            recordings,
+            rec_status: String::new(),
+            check_recordings: false,
+            clip_hinted: false,
             settings,
             settings_path,
             rt,
@@ -331,6 +345,22 @@ impl App {
                     self.refresh_history();
                 }
             }
+            Cmd::ClipReady { view } => self.on_clip_ready(view),
+            Cmd::ClipFailed { view, error, part } => self.on_clip_failed(view, &error, part),
+            Cmd::ClipSaved { view, result } => self.on_clip_saved(view, result),
+            Cmd::RecordingsChecked(r) => {
+                self.rec_status = match r {
+                    Ok(()) => "Signed in. Click an alert in the history to play its recording.".into(),
+                    Err(e) => format!("Not signed in: {e}"),
+                };
+                self.refresh_settings_status();
+            }
+            Cmd::Clip(n) => {
+                let e = self.history.iter().nth(n).map(|e| (e.camera_id.clone(), e.when_ms));
+                if let Some((c, w)) = e {
+                    self.open_entry(&c, w);
+                }
+            }
             Cmd::StreamUrl { view, url } => self.on_stream_url(view, url),
             Cmd::Talkback { view, result } => self.on_talkback(view, result),
             Cmd::MicLevel { level } => {
@@ -381,6 +411,9 @@ impl App {
                 self.status = s;
                 self.refresh_settings_status();
                 if connected {
+                    if std::mem::take(&mut self.check_recordings) && self.recordings.is_set() {
+                        self.recordings.check(&self.client);
+                    }
                     self.ask_missing_video();
                     if flyout::is_open() {
                         self.fetch_fly_thumbs();
@@ -456,6 +489,7 @@ impl App {
 
     /// What the camera's alert was for is gone: its window starts the countdown.
     fn alert_over(&mut self, camera: &str) {
+        self.history.set_end(camera, now_ms());
         let Some(&id) = self.cam_views.get(camera) else { return };
         let now = mono_ms();
         self.with_view(id, |v| {
@@ -717,8 +751,144 @@ impl App {
         WIN_RECTS.with(|w| *w.borrow_mut() = rects);
     }
 
+    fn is_clip(&self, id: u64) -> bool {
+        self.with_view(id, |v| v.clip.is_some()).unwrap_or(false)
+    }
+
+    // ---------------------------------------------------------------- recordings
+
+    /// A line of the alert history was clicked: plays its recording, or shows the camera live
+    /// when there is no account for recordings.
+    pub fn open_entry(&mut self, camera: &str, when_ms: i64) {
+        let Some(e) = self.history.iter().find(|e| e.camera_id == camera && e.when_ms == when_ms).cloned() else { return };
+        if self.demo.is_some() || !self.can_play_recordings() {
+            self.open_live(camera);
+            if self.demo.is_none() && !std::mem::replace(&mut self.clip_hinted, true) {
+                self.toast_on(camera, "Live. For recordings, see Settings > Connection", 5000);
+            }
+            return;
+        }
+        let Some((from, to)) = clip_range(e.when_ms, e.end_ms, now_ms()) else {
+            // it only just began
+            self.open_live(camera);
+            return;
+        };
+        // one recording at a time, in the same place
+        let old = self.views.iter().find(|(_, v)| v.try_borrow().map(|v| v.clip.is_some()).unwrap_or(false)).map(|(id, _)| *id);
+        let place = old.and_then(|id| self.with_view(id, |v| (v.floating && v.fullscreen.is_none()).then(|| (v.rect(), v.portrait))).flatten());
+        if let Some(id) = old {
+            self.close_view(id);
+        }
+        let data = std::sync::Arc::new(ClipData::default());
+        let clip = camview::Clip { data: data.clone(), from, to, label: clip_label(e.when_ms) };
+        let (id, _) = self.open_window_for(camera, true, true, StreamQuality::Medium, Some(clip));
+        if let Some((r, portrait)) = place {
+            if self.with_view(id, |v| v.portrait) == Some(portrait) {
+                self.stack.retain(|&i| i != id);
+                self.with_view(id, |v| {
+                    v.floating = true;
+                    v.size = Some((r.w, r.h));
+                    v.move_to(r, false);
+                });
+                self.relayout_stack(true);
+            }
+        }
+        self.with_view(id, |v| v.set_notice(Some("Getting the recording...".into())));
+        self.recordings.fetch(&self.client, id, camera, from, to, &data);
+    }
+
+    pub fn can_play_recordings(&self) -> bool {
+        self.recordings.is_set() || self.settings.connection.auth == porchlight::core::settings::AuthMode::Password
+    }
+
+    fn toast_on(&mut self, camera: &str, text: &str, ms: u64) {
+        if let Some(&id) = self.cam_views.get(camera) {
+            self.with_view(id, |v| v.show_toast(text, ms));
+        }
+    }
+
+    fn on_clip_ready(&mut self, id: u64) {
+        let r = self.with_view(id, |v| {
+            let data = v.clip.as_ref()?.data.clone();
+            v.surface.as_mut()?.play_clip(data).err()
+        });
+        if let Some(Some(e)) = r {
+            self.on_clip_failed(id, &format!("{e:#}"), false);
+        }
+    }
+
+    /// Before the first picture: the camera's live picture instead. Later: only a word about it.
+    fn on_clip_failed(&mut self, id: u64, error: &str, part: bool) {
+        log::info!("recording for window {id}: {error}");
+        let Some((camera, playing)) = self.with_view(id, |v| (v.camera_id.clone(), v.playing())) else { return };
+        if playing || part {
+            self.with_view(id, |v| v.show_toast("The rest of the recording did not arrive", 4000));
+            return;
+        }
+        if !self.camera(&camera).map(|c| c.connected).unwrap_or(false) {
+            self.with_view(id, |v| {
+                v.clip_over = true;
+                v.set_notice(Some(format!("No recording: {error}.")));
+            });
+            return;
+        }
+        self.close_view(id);
+        self.open_live(&camera);
+        self.toast_on(&camera, &format!("Live. No recording: {error}"), 7000);
+    }
+
+    /// Asks where, then writes the clip there once all of it has arrived. On a thread of its own.
+    fn save_clip(&mut self, id: u64) {
+        let what = self.with_view(id, |v| {
+            let c = v.clip.as_ref()?;
+            let r = (c.data.clone(), c.from, v.camera_name.clone(), v.hwnd.0 as isize);
+            (!std::mem::replace(&mut v.saving, true)).then_some(r)
+        });
+        let Some(Some((data, from, name, owner))) = what else { return };
+        std::thread::spawn(move || {
+            use chrono::TimeZone;
+            let safe: String = name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
+            let at = chrono::Local.timestamp_millis_opt(from).single().unwrap_or_else(chrono::Local::now);
+            let file = format!("{} {}.mp4", safe.trim(), at.format("%Y-%m-%d %H.%M.%S"));
+            let result = match sys::save_dialog(owner, "Save clip", &file, "MP4 video", "mp4") {
+                Ok(None) => None,
+                Err(e) => Some(Err(format!("{e:#}"))),
+                Ok(Some(path)) => Some(write_clip(&data, &path).map(|_| path.file_name().unwrap_or_default().to_string_lossy().into_owned()).map_err(|e| e.to_string())),
+            };
+            post(Cmd::ClipSaved { view: id, result });
+        });
+    }
+
+    fn on_clip_saved(&mut self, id: u64, result: Option<Result<String, String>>) {
+        let text = match &result {
+            None => String::new(),
+            Some(Ok(f)) => {
+                log::info!("clip saved");
+                format!("Saved {f}")
+            }
+            Some(Err(e)) => {
+                log::warn!("clip not saved: {e}");
+                format!("Not saved: {e}")
+            }
+        };
+        let open = self.with_view(id, |v| {
+            v.saving = false;
+            if !text.is_empty() {
+                v.show_toast(&text, 4000);
+            }
+        });
+        if open.is_none() && !text.is_empty() {
+            tray::notify("Porchlight", &text); // its window was closed meanwhile
+        }
+    }
+
     /// Opens `camera`'s window at the end of the stack (it must not be open yet).
     fn open_window(&mut self, camera: &str, permanent: bool, muted: bool, quality: StreamQuality) -> (u64, ViewRc) {
+        self.open_window_for(camera, permanent, muted, quality, None)
+    }
+
+    fn open_window_for(&mut self, camera: &str, permanent: bool, muted: bool, quality: StreamQuality, clip: Option<camview::Clip>) -> (u64, ViewRc) {
+        let live = clip.is_none();
         let (work, scale) = self.stack_monitor();
         let (w, h) = self.default_size(camera, scale);
         let id = self.next_id;
@@ -726,6 +896,7 @@ impl App {
         self.seq += 1;
         let mut v = View::new(id, permanent, camera, &self.camera_name(camera));
         v.opened_seq = self.seq;
+        v.clip = clip;
         v.portrait = self.camera(camera).map(|c| c.is_portrait()).unwrap_or(false);
         v.muted = muted;
         v.quality = quality;
@@ -744,13 +915,17 @@ impl App {
             s.set_volume(vol);
         }
         self.views.insert(id, rc.clone());
-        self.cam_views.insert(camera.to_string(), id);
+        if live {
+            self.cam_views.insert(camera.to_string(), id);
+        }
         // the others may have moved (a closed window's gap not closed yet): settle them
         self.relayout_stack(true);
         // never activated: the tray panel stays open while cameras are opened from it, and the
         // user keeps the keyboard; a click on the window activates it
         camview::show(&rc.borrow(), false);
-        self.request_stream(id, camera, quality);
+        if live {
+            self.request_stream(id, camera, quality);
+        }
         (id, rc)
     }
 
@@ -813,7 +988,7 @@ impl App {
     fn ask_missing_video(&mut self) {
         let ids: Vec<u64> = self.views.keys().copied().collect();
         for id in ids {
-            if self.with_view(id, |v| !v.playing()) == Some(true) {
+            if self.with_view(id, |v| v.clip.is_none() && !v.playing()) == Some(true) {
                 self.ask_video_again(id);
             }
         }
@@ -938,6 +1113,9 @@ impl App {
 
     /// The quality button: Low, Medium, High in turn (only those the camera offers).
     fn cycle_quality(&mut self, id: u64) {
+        if self.is_clip(id) {
+            return;
+        }
         let Some((camera, q)) = self.with_view(id, |v| {
             let avail = if v.qualities.is_empty() { StreamQuality::ALL.to_vec() } else { v.qualities.clone() };
             let q = v.quality.next_in(&avail);
@@ -981,12 +1159,12 @@ impl App {
             return;
         };
         if entering {
-            let high_ok = self.with_view(id, |v| v.qualities.is_empty() || v.qualities.contains(&StreamQuality::High)).unwrap_or(false);
+            let high_ok = !self.is_clip(id) && self.with_view(id, |v| v.qualities.is_empty() || v.qualities.contains(&StreamQuality::High)).unwrap_or(false);
             if q != StreamQuality::High && high_ok {
                 self.set_quality(id, &camera, StreamQuality::High);
             }
         } else {
-            if let Some(b) = back {
+            if let Some(b) = back.filter(|_| !self.is_clip(id)) {
                 self.set_quality(id, &camera, b);
             }
             if self.stack.contains(&id) {
@@ -1065,7 +1243,17 @@ impl App {
                     mic.muted.store(muted, std::sync::atomic::Ordering::SeqCst);
                 }
             }
-            Btn::Talk => {}
+            Btn::PlayPause => {
+                self.with_view(id, |v| v.toggle_pause());
+            }
+            Btn::SaveClip => self.save_clip(id),
+            Btn::Live => {
+                if let Some(cam) = self.with_view(id, |v| v.camera_id.clone()) {
+                    self.close_view(id);
+                    self.open_live(&cam);
+                }
+            }
+            Btn::Seek | Btn::Talk => {}
             Btn::HangUp => self.hang_up(id, self.settings.doorbell.close_on_hang_up),
             Btn::Snapshot => self.snapshot_view(id),
             Btn::FullScreen => self.toggle_fullscreen(id),
@@ -1089,7 +1277,10 @@ impl App {
     /// Saves the camera window's picture to Pictures\Porchlight and copies it.
     fn snapshot_view(&mut self, id: u64) {
         let dir = self.snap_dir();
-        let r = self.with_view(id, |v| v.surface.as_ref().map(|s| s.snapshot(&dir))).flatten();
+        let r = self.with_view(id, |v| {
+            let t = v.picture_time();
+            v.surface.as_ref().map(|s| s.snapshot(&dir, t))
+        }).flatten();
         match r {
             Some(Ok(path)) => {
                 log::info!("snapshot saved: {}", path.display());
@@ -1117,6 +1308,26 @@ impl App {
             .enumerate()
             .map(|(k, q)| MenuItem::Item { id: M_VIEW + 20 + k as u32, text: q.label().into(), enabled: qualities.is_empty() || qualities.contains(q), checked: *q == quality, bold: false })
             .collect();
+        if self.is_clip(id) {
+            let paused = self.with_view(id, |v| v.surface.as_ref().and_then(|s| s.clip.as_ref()).map(|c| c.paused || c.ended)).flatten().unwrap_or(false);
+            let items = vec![
+                it(M_VIEW + 11, if paused { "Play\tSpace" } else { "Pause\tSpace" }, false),
+                it(M_VIEW + 12, "Save clip...", false),
+                it(M_VIEW, "Take snapshot\tS", false),
+                it(M_VIEW + 1, "Full screen\tF", fs),
+                it(M_VIEW + 2, "Sound\tM", !muted),
+                it(M_VIEW + 4, "Always on top\tT", on_top),
+                MenuItem::Item { id: M_VIEW + 6, text: "Reset zoom\t0".into(), enabled: zoomed, checked: false, bold: false },
+                MenuItem::Item { id: M_VIEW + 10, text: "Back to stack".into(), enabled: floating && !fs, checked: false, bold: false },
+                MenuItem::Sep,
+                it(M_VIEW + 13, "Watch live", false),
+                MenuItem::Sep,
+                it(M_VIEW + 9, "Close\tCtrl+W", false),
+            ];
+            self.menu_view = Some(id);
+            tray::show_menu(items);
+            return;
+        }
         let items = vec![
             it(M_VIEW, "Take snapshot\tS", false),
             it(M_VIEW + 1, "Full screen\tF", fs),
@@ -1151,6 +1362,9 @@ impl App {
             }
             9 => Btn::Close,
             10 => Btn::BackToStack,
+            11 => Btn::PlayPause,
+            12 => Btn::SaveClip,
+            13 => Btn::Live,
             20..=22 => {
                 let q = StreamQuality::ALL[2 - (n - 20) as usize];
                 if let Some(cam) = self.with_view(id, |v| v.camera_id.clone()) {
@@ -1391,6 +1605,7 @@ impl App {
             camera_name: self.camera_name(camera),
             types: types.to_vec(),
             outcome: outcome.to_string(),
+            end_ms: None,
             thumbnail: None,
         });
         self.refresh_history();
@@ -1435,6 +1650,7 @@ impl App {
                 camera_name: c.name.clone(),
                 types: vec![[AlertType::Person, AlertType::Vehicle, AlertType::Motion][i % 3]],
                 outcome: "Window".into(),
+                end_ms: None,
                 thumbnail: if pics.is_empty() { None } else { Some(pics[i % pics.len()].clone()) },
             });
         }
@@ -1824,14 +2040,14 @@ impl App {
     }
 
     fn idle(&self) -> bool {
-        self.temp_slots().is_empty() && self.talk.is_none() && self.ring.is_none()
+        !self.views.values().any(|v| v.try_borrow().map(|v| v.clip.is_some()).unwrap_or(true)) && self.temp_slots().is_empty() && self.talk.is_none() && self.ring.is_none()
     }
 
     fn install_update(&mut self, version: &str) {
         log::info!("installing update {version}");
         let mut extra = vec![];
         // windows the user opened come back after the update
-        let keep: Vec<String> = self.views.values().filter_map(|v| v.try_borrow().ok().filter(|v| v.permanent).map(|v| v.camera_id.clone())).collect();
+        let keep: Vec<String> = self.views.values().filter_map(|v| v.try_borrow().ok().filter(|v| v.permanent && v.clip.is_none()).map(|v| v.camera_id.clone())).collect();
         if !keep.is_empty() {
             extra.push("--reopen".to_string());
             extra.push(keep.join(","));
@@ -1913,6 +2129,7 @@ impl App {
             let ids: Vec<u64> = self.views.keys().copied().collect();
             for id in ids {
                 let due = self.with_view(id, |v| match &mut v.ask_again {
+                    _ if v.clip.is_some() => false,
                     Some((at, _)) if now >= *at => {
                         *at = u64::MAX; // until the answer
                         true
@@ -2046,6 +2263,29 @@ fn prune_thumbs(dir: &std::path::Path) {
             }
         }
     }
+}
+
+pub fn make_recordings(s: &Settings) -> Recordings {
+    let c = &s.connection;
+    Recordings::new(&c.username, &sys::unprotect(&c.password_enc).unwrap_or_default())
+}
+
+/// "16:48:05", with the day when it was not today.
+fn clip_label(when_ms: i64) -> String {
+    use chrono::TimeZone;
+    let Some(t) = chrono::Local.timestamp_millis_opt(when_ms).single() else { return String::new() };
+    let today = t.date_naive() == chrono::Local::now().date_naive();
+    t.format(if today { "%H:%M:%S" } else { "%a %e %b, %H:%M:%S" }).to_string().replace("  ", " ")
+}
+
+/// Under another name until all of it is there, so that a broken clip is never left behind.
+fn write_clip(data: &ClipData, path: &std::path::Path) -> std::io::Result<()> {
+    let part = path.with_extension("mp4.part");
+    let r = std::fs::File::create(&part).and_then(|mut f| data.write_to(&mut f)).and_then(|_| std::fs::rename(&part, path));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    r
 }
 
 pub fn conn_config(s: &Settings) -> ConnConfig {

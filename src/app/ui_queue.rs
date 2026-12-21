@@ -39,6 +39,16 @@ pub enum Cmd {
     StreamUrl { view: u64, url: Result<crate::app::client::StreamPick, String> },
     /// A talkback session for a call view is ready (or failed).
     Talkback { view: u64, result: Result<porchlight::core::protect::TalkbackSession, String> },
+    /// A recording can start playing.
+    ClipReady { view: u64 },
+    /// It could not be had or played; with `part`, some of it is there and may play.
+    ClipFailed { view: u64, error: String, part: bool },
+    /// "Save clip" is done: the file, or why not. None: the user closed the dialog.
+    ClipSaved { view: u64, result: Option<Result<String, String>> },
+    /// The account for recordings was tried.
+    RecordingsChecked(Result<(), String>),
+    /// Test hook: opens this line of the alert history.
+    Clip(usize),
     MicLevel { level: f32 },
     /// A toast was clicked: watch this camera.
     OpenLive(String),

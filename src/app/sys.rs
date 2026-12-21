@@ -292,6 +292,40 @@ pub fn folder_dialog(title: &str) -> Option<PathBuf> {
     }
 }
 
+/// Asks where to save a file. `Ok(None)`: the user closed the dialog. Call it on a thread of its
+/// own: alerts go on while it is open.
+pub fn save_dialog(owner: isize, title: &str, name: &str, kind: &str, ext: &str) -> anyhow::Result<Option<PathBuf>> {
+    use windows::Win32::System::Com::*;
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::*;
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        let r = (|| -> anyhow::Result<Option<PathBuf>> {
+            let d: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
+            let opts = d.GetOptions()?;
+            d.SetOptions(opts | FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)?;
+            let (title, name, kind, spec, ext) = (wide(title), wide(name), wide(kind), wide(&format!("*.{ext}")), wide(ext));
+            d.SetTitle(PCWSTR(title.as_ptr()))?;
+            d.SetFileName(PCWSTR(name.as_ptr()))?;
+            d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(kind.as_ptr()), pszSpec: PCWSTR(spec.as_ptr()) }])?;
+            d.SetDefaultExtension(PCWSTR(ext.as_ptr()))?;
+            if let Ok(v) = SHGetKnownFolderItem::<_, IShellItem>(&FOLDERID_Videos, KF_FLAG_DEFAULT, None) {
+                let _ = d.SetDefaultFolder(&v); // until the user picks another; Windows remembers that
+            }
+            match d.Show(windows::Win32::Foundation::HWND(owner as *mut _)) {
+                Err(e) if e.code() == windows::core::HRESULT(0x800704C7u32 as i32) => return Ok(None), // cancelled
+                r => r?,
+            }
+            let p = d.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let s = p.to_string();
+            CoTaskMemFree(Some(p.0 as *const _));
+            Ok(Some(PathBuf::from(s?)))
+        })();
+        CoUninitialize();
+        r
+    }
+}
+
 pub fn message_box(text: &str) {
     use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK};
     let t = wide(text);

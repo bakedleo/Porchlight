@@ -4,7 +4,9 @@
 use anyhow::{anyhow, bail, Result};
 use libloading::Library;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
-use std::sync::OnceLock;
+use porchlight::core::clip::ClipData;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock};
 
 #[repr(C)]
 pub struct MpvEvent {
@@ -28,6 +30,80 @@ pub const END_REASON_ERROR: c_int = 4;
 
 type Handle = *mut c_void;
 
+/// `mpv_stream_cb_info`: how mpv reads from a stream of ours.
+#[repr(C)]
+struct StreamInfo {
+    cookie: *mut c_void,
+    read: Option<unsafe extern "C" fn(*mut c_void, *mut u8, u64) -> i64>,
+    seek: Option<unsafe extern "C" fn(*mut c_void, i64) -> i64>,
+    size: Option<unsafe extern "C" fn(*mut c_void) -> i64>,
+    close: Option<unsafe extern "C" fn(*mut c_void)>,
+    cancel: Option<unsafe extern "C" fn(*mut c_void)>,
+}
+type StreamOpen = unsafe extern "C" fn(*mut c_void, *mut c_char, *mut StreamInfo) -> c_int;
+const ERROR_UNSUPPORTED: i64 = -18;
+
+/// One opening of a clip by mpv.
+struct ClipReader {
+    data: Arc<ClipData>,
+    pos: AtomicU64,
+    cancelled: AtomicBool,
+}
+
+/// Runs a stream callback; a panic must not cross into mpv.
+fn guard(f: impl FnOnce() -> i64) -> i64 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(-1)
+}
+
+unsafe extern "C" fn clip_open(user: *mut c_void, _uri: *mut c_char, info: *mut StreamInfo) -> c_int {
+    let p = user as *const ClipData;
+    Arc::increment_strong_count(p);
+    let r = Box::new(ClipReader { data: Arc::from_raw(p), pos: AtomicU64::new(0), cancelled: AtomicBool::new(false) });
+    let i = &mut *info;
+    i.cookie = Box::into_raw(r) as *mut c_void;
+    i.read = Some(clip_read);
+    i.seek = Some(clip_seek);
+    i.size = Some(clip_size);
+    i.close = Some(clip_close);
+    i.cancel = Some(clip_cancel);
+    0
+}
+
+unsafe extern "C" fn clip_read(c: *mut c_void, buf: *mut u8, n: u64) -> i64 {
+    let r = &*(c as *const ClipReader);
+    guard(|| {
+        let out = std::slice::from_raw_parts_mut(buf, n as usize);
+        match r.data.read(r.pos.load(Relaxed), out, &|| r.cancelled.load(Relaxed)) {
+            Some(got) => {
+                r.pos.fetch_add(got as u64, Relaxed);
+                got as i64
+            }
+            None => -1,
+        }
+    })
+}
+
+unsafe extern "C" fn clip_seek(c: *mut c_void, to: i64) -> i64 {
+    let r = &*(c as *const ClipReader);
+    r.pos.store(to.max(0) as u64, Relaxed);
+    to
+}
+
+unsafe extern "C" fn clip_size(c: *mut c_void) -> i64 {
+    let r = &*(c as *const ClipReader);
+    guard(|| r.data.total().map(|t| t as i64).unwrap_or(ERROR_UNSUPPORTED))
+}
+
+unsafe extern "C" fn clip_close(c: *mut c_void) {
+    drop(Box::from_raw(c as *mut ClipReader));
+}
+
+unsafe extern "C" fn clip_cancel(c: *mut c_void) {
+    let r = &*(c as *const ClipReader);
+    r.cancelled.store(true, Relaxed);
+    r.data.wake();
+}
+
 pub struct Api {
     _lib: Library,
     create: unsafe extern "C" fn() -> Handle,
@@ -41,6 +117,7 @@ pub struct Api {
     set_wakeup_callback: unsafe extern "C" fn(Handle, Option<unsafe extern "C" fn(*mut c_void)>, *mut c_void),
     terminate_destroy: unsafe extern "C" fn(Handle),
     error_string: unsafe extern "C" fn(c_int) -> *const c_char,
+    stream_cb_add_ro: Option<unsafe extern "C" fn(Handle, *const c_char, *mut c_void, StreamOpen) -> c_int>,
     // Opus (exported by the same DLL)
     opus_encoder_create: Option<unsafe extern "C" fn(i32, c_int, c_int, *mut c_int) -> *mut c_void>,
     opus_encode: Option<unsafe extern "C" fn(*mut c_void, *const i16, c_int, *mut u8, i32) -> i32>,
@@ -82,6 +159,7 @@ fn load() -> Result<Api> {
             set_wakeup_callback: sym!("mpv_set_wakeup_callback"),
             terminate_destroy: sym!("mpv_terminate_destroy"),
             error_string: sym!("mpv_error_string"),
+            stream_cb_add_ro: opt!("mpv_stream_cb_add_ro"),
             opus_encoder_create: opt!("opus_encoder_create"),
             opus_encode: opt!("opus_encode"),
             opus_encoder_destroy: opt!("opus_encoder_destroy"),
@@ -98,6 +176,8 @@ fn cs(s: &str) -> CString {
 pub struct Player {
     h: Handle,
     api: &'static Api,
+    /// The clip it reads from: must outlive the player.
+    clip: Option<Arc<ClipData>>,
 }
 
 unsafe impl Send for Player {}
@@ -110,7 +190,7 @@ impl Player {
         if h.is_null() {
             bail!("mpv_create failed");
         }
-        let p = Player { h, api };
+        let p = Player { h, api, clip: None };
         if wid != 0 {
             p.set_option("wid", &wid.to_string())?;
         }
@@ -187,6 +267,17 @@ impl Player {
         Ok(())
     }
 
+    /// Plays a clip from memory (once per player).
+    pub fn play_clip(&mut self, data: Arc<ClipData>) -> Result<()> {
+        let add = self.api.stream_cb_add_ro.ok_or_else(|| anyhow!("this libmpv-2.dll cannot play from memory"))?;
+        let r = unsafe { add(self.h, cs("porchclip").as_ptr(), Arc::as_ptr(&data) as *mut c_void, clip_open) };
+        if r < 0 {
+            bail!("{}", self.err(r));
+        }
+        self.clip = Some(data);
+        self.command_ok(&["loadfile", "porchclip://clip", "replace"])
+    }
+
     pub fn load(&self, url: &str) {
         self.command(&["loadfile", url, "replace"]);
     }
@@ -238,7 +329,11 @@ impl Drop for Player {
             Ok(t) => {
                 let _ = t.join();
             }
-            Err(e) => log::error!("cannot end a player: {e}"), // left running: better than a crash later
+            Err(e) => {
+                // left running: better than a crash later
+                log::error!("cannot end a player: {e}");
+                std::mem::forget(self.clip.take());
+            }
         }
     }
 }
@@ -277,6 +372,15 @@ pub fn live_options(muted: bool) -> Vec<(&'static str, &'static str)> {
         ("load-scripts", "no"),
         ("config", "no"),
     ]
+}
+
+/// mpv options for a recording: no low-latency shortcuts, and it stays on its last picture.
+pub fn clip_options(muted: bool) -> Vec<(&'static str, &'static str)> {
+    let live_only = ["profile", "demuxer-lavf-o", "demuxer-lavf-probe-info", "demuxer-lavf-analyzeduration", "video-latency-hacks", "keep-open", "cache"];
+    let mut v: Vec<_> = live_options(muted).into_iter().filter(|(k, _)| !live_only.contains(k)).collect();
+    // it is in memory already: mpv need not keep a copy
+    v.extend([("keep-open", "yes"), ("cache", "no"), ("demuxer", "lavf"), ("hr-seek", "yes")]);
+    v
 }
 
 /// Opus encoder from libmpv-2.dll (mono, 16-bit).

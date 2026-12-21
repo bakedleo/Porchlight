@@ -3,7 +3,7 @@ import { Button, CheckBox, ComboBox, LineEdit, SpinBox, Slider, Switch, ScrollVi
 export struct RuleRow { name: string, enabled: bool, summary: string }
 export struct Check { label: string, checked: bool }
 export struct IconTile { name: string, image: image }
-export struct HistoryRow { time: string, day: string, camera: string, camera-id: string, types: string, outcome: string, thumb: image, has-thumb: bool, first-of-day: bool }
+export struct HistoryRow { time: string, day: string, camera: string, camera-id: string, when: string, types: string, outcome: string, thumb: image, has-thumb: bool, first-of-day: bool }
 
 // Windows 11 Settings look: a page, and cards with a hairline border. The colours come from the
 // app (theme and colour scheme, src/core/appearance.rs); these are only starting values.
@@ -165,6 +165,7 @@ export component SettingsWindow inherits Window {
     in-out property <string> username;
     in-out property <string> password;
     in property <bool> password-saved;
+    in property <string> rec-status;
     in property <string> conn-status;
     in property <int> conn-state: 1;
     in property <bool> welcome;
@@ -397,19 +398,23 @@ export component SettingsWindow inherits Window {
                         control-width: 300px; fill: true;
                         LineEdit { text <=> root.api-key; input-type: InputType.password; placeholder-text: root.api-key-saved ? "saved, type to replace" : "API key"; }
                     }
-                    if root.auth-mode == 1: SettingCard {
+                    if root.auth-mode == 0: Rectangle { height: 10px; }
+                    if root.auth-mode == 0: SectionTitle { text: "Recordings (optional)"; }
+                    if root.auth-mode == 0: Hint { text: "Playing the recording of a past alert needs a console account beside the API key. In UniFi OS, add an admin with local access only and the view-only role for Protect."; }
+                    SettingCard {
                         icon: "\u{E77B}";
                         title: "Username";
                         control-width: 300px; fill: true;
                         LineEdit { text <=> root.username; placeholder-text: "a local view-only user"; }
                     }
-                    if root.auth-mode == 1: SettingCard {
+                    SettingCard {
                         icon: "\u{E8D7}";
                         title: "Password";
                         description: root.password-saved ? "Saved and encrypted for your Windows account" : "";
                         control-width: 300px; fill: true;
                         LineEdit { text <=> root.password; input-type: InputType.password; placeholder-text: root.password-saved ? "saved, type to replace" : ""; }
                     }
+                    if root.auth-mode == 0 && root.rec-status != "": Hint { text: root.rec-status; }
                     Rectangle { height: 4px; }
                     HorizontalLayout {
                         alignment: start;
@@ -1060,7 +1065,8 @@ export component HistoryWindow inherits Window {
     in-out property <int> camera-filter: 0;
     in-out property <int> kind-filter: 0;
     in property <int> total;
-    callback open-camera(string);
+    in property <bool> recordings;
+    callback open-entry(string, string);
     callback filter-changed();
     callback clear();
 
@@ -1081,6 +1087,7 @@ export component HistoryWindow inherits Window {
             Rectangle {}
             Text { text: root.rows.length == root.total ? (root.total == 1 ? "1 alert" : root.total + " alerts") : root.rows.length + " of " + root.total; color: Look.text-dim; vertical-alignment: center; }
         }
+        if root.rows.length > 0: Text { text: root.recordings ? "Click an alert to play its recording." : "Click an alert to watch the camera. To play recordings instead, add a console account in Settings > Connection."; color: Look.text-faint; font-size: 12px; wrap: word-wrap; }
         if root.rows.length == 0: Card {
             height: 120px;
             VerticalLayout {
@@ -1102,7 +1109,7 @@ export component HistoryWindow inherits Window {
                     background: hta.has-hover ? Look.card-hover : Look.card;
                     border-width: 1px;
                     border-color: Look.card-border;
-                    hta := TouchArea { clicked => { root.open-camera(r.camera-id); } mouse-cursor: pointer; }
+                    hta := TouchArea { clicked => { root.open-entry(r.camera-id, r.when); } mouse-cursor: pointer; }
                     HorizontalLayout {
                         padding: 8px;
                         padding-right: 16px;
