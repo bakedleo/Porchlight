@@ -417,3 +417,14 @@ pub fn is_top_window_at(root: windows::Win32::Foundation::HWND, pt: windows::Win
         false
     }
 }
+
+/// Title bar in the theme's colours (Windows 11; Windows 10 only takes light or dark).
+pub fn set_title_bar(hwnd: windows::Win32::Foundation::HWND, dark: bool, bg: u32, text: u32) {
+    use windows::Win32::Graphics::Dwm::*;
+    let set = |attr, v: u32| unsafe {
+        let _ = DwmSetWindowAttribute(hwnd, attr, &v as *const u32 as *const _, 4);
+    };
+    set(DWMWA_USE_IMMERSIVE_DARK_MODE, dark as u32);
+    set(DWMWA_CAPTION_COLOR, crate::app::overlay::colorref(bg).0);
+    set(DWMWA_TEXT_COLOR, crate::app::overlay::colorref(text).0);
+}

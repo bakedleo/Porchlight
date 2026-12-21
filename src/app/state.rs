@@ -7,6 +7,7 @@ use crate::app::camview::{self, Btn, CallState, View, ViewRc};
 use crate::app::client::StreamPick;
 use crate::app::client::{Client, ConnConfig, ConnStatus, ToUi};
 use crate::app::sys::{self, mono_ms, now_ms};
+use crate::app::theme;
 use crate::app::tray::{self, MenuItem, Status};
 use crate::app::ui_queue::{post, Cmd, StackInfo, STACK, WIN_RECTS, WORK_AREAS};
 use crate::app::updater::{self, UpdateMsg};
@@ -27,11 +28,8 @@ const M_SNOOZE_60: u32 = 11;
 const M_SNOOZE_FOREVER: u32 = 12;
 const M_RESUME: u32 = 13;
 const M_HISTORY: u32 = 20;
-const M_DISMISS: u32 = 21;
 const M_SETTINGS: u32 = 22;
-const M_RECONNECT: u32 = 24;
 const M_UPDATE_NOW: u32 = 30;
-const M_CHECK_UPDATES: u32 = 31;
 const M_QUIT: u32 = 99;
 const M_CAM: u32 = 1000;
 const M_LIVE_CAM: u32 = 3000;
@@ -115,6 +113,10 @@ pub struct App {
     /// Camera window whose right-click menu is open.
     menu_view: Option<u64>,
     fly_thumbs: HashMap<String, (std::rc::Rc<flyout::Thumb>, u64)>,
+    /// Decoded history pictures by path.
+    pub history_pics: std::cell::RefCell<HashMap<String, slint::Image>>,
+    /// The Settings and history windows have the current theme on their title bars.
+    pub styled: std::cell::Cell<bool>,
     fly_fetching: std::collections::HashSet<String>,
 }
 
@@ -136,6 +138,8 @@ impl App {
             Err(_) => Settings::default(),
         };
         let to_ui: Arc<dyn Fn(ToUi) + Send + Sync> = Arc::new(|m| post(Cmd::Client(m)));
+        theme::set_appearance(&settings.appearance);
+        tray::icon_changed();
         let demo = args.demo;
         let cfg = if demo { ConnConfig::default() } else { conn_config(&settings) };
         let client = Client::start(rt.clone(), cfg, to_ui);
@@ -176,6 +180,8 @@ impl App {
             speaker_devices: vec![],
             menu_view: None,
             fly_thumbs: HashMap::new(),
+            history_pics: Default::default(),
+            styled: std::cell::Cell::new(true),
             fly_fetching: Default::default(),
         };
         if demo {
@@ -238,7 +244,7 @@ impl App {
     // ---------------------------------------------------------------- command dispatch
 
     pub fn handle(&mut self, cmd: Cmd) {
-        let refresh = !matches!(cmd, Cmd::MicLevel { .. } | Cmd::Moved { .. } | Cmd::TrayClick);
+        let refresh = !matches!(cmd, Cmd::MicLevel { .. } | Cmd::Moved { .. } | Cmd::TrayClick | Cmd::TrayMenu);
         self.handle_inner(cmd);
         if refresh && flyout::is_open() {
             flyout::update(self.fly_state());
@@ -283,8 +289,14 @@ impl App {
                 }
             }
             Cmd::Moved { view, slot } => self.on_moved(view, slot),
-            Cmd::TrayMenu => self.show_tray_menu(),
-            Cmd::TrayClick => self.toggle_flyout(),
+            Cmd::TrayMenu | Cmd::TrayClick => self.toggle_flyout(),
+            Cmd::ThemeChanged => {
+                if theme::refresh() {
+                    self.restyle();
+                }
+            }
+            Cmd::FlyMove { from, to } => self.move_camera(from, to),
+            Cmd::FlyCamMenu(i) => self.show_fly_cam_menu(i),
             Cmd::BalloonClick => {
                 if let Some(c) = self.last_toast_camera.clone() {
                     self.open_live(&c);
@@ -296,6 +308,7 @@ impl App {
                 log::info!("resumed from sleep: reconnecting");
                 self.client.reconfigure(conn_config(&self.settings));
             }
+            Cmd::FillHistory(n) => self.fill_history(n),
             Cmd::Thumbnail { camera, when_ms, path } => {
                 let _ = (camera, when_ms, path.clone());
                 self.set_thumbnail(when_ms, path);
@@ -1328,13 +1341,41 @@ impl App {
                 if let Ok((bytes, cam)) = r {
                     let _ = std::fs::create_dir_all(&dir);
                     let path = dir.join(format!("{when_ms}-{}.jpg", &cam[..cam.len().min(12)]));
-                    if std::fs::write(&path, bytes).is_ok() {
+                    // some cameras send 4K snapshots: keep a small copy only
+                    let Some(small) = porchlight::core::thumbs::shrink(&bytes, porchlight::core::thumbs::THUMB_W) else { return };
+                    if std::fs::write(&path, small).is_ok() {
                         prune_thumbs(&dir);
                         post(Cmd::Thumbnail { camera: cam, when_ms, path: path.display().to_string() });
                     }
                 }
             },
         );
+    }
+
+    fn fill_history(&mut self, n: usize) {
+        if self.demo.is_none() {
+            // a real console: entries as alerts make them, each with a fresh snapshot (read-only)
+            for c in self.sorted_cameras() {
+                self.add_history(&c.id, &[AlertType::Motion], "Test entry");
+            }
+            return;
+        }
+        let pics: Vec<String> = std::fs::read_dir(sys::data_dir().join("thumbs")).map(|d| d.flatten().map(|e| e.path().display().to_string()).collect()).unwrap_or_default();
+        let cams = self.sorted_cameras();
+        for i in 0..n {
+            let Some(c) = cams.get(i % cams.len().max(1)) else { return };
+            let when_ms = now_ms() - (n - i) as i64 * 11 * 60_000;
+            self.history.push(HistoryEntry {
+                when: String::new(),
+                when_ms,
+                camera_id: c.id.clone(),
+                camera_name: c.name.clone(),
+                types: vec![[AlertType::Person, AlertType::Vehicle, AlertType::Motion][i % 3]],
+                outcome: "Window".into(),
+                thumbnail: if pics.is_empty() { None } else { Some(pics[i % pics.len()].clone()) },
+            });
+        }
+        self.refresh_history();
     }
 
     fn set_thumbnail(&mut self, when_ms: i64, path: String) {
@@ -1358,62 +1399,6 @@ impl App {
 
     // ---------------------------------------------------------------- tray and hotkeys
 
-    fn show_tray_menu(&mut self) {
-        let status = match &self.status {
-            ConnStatus::Connected { address, .. } => format!("Connected to {address}"),
-            ConnStatus::Connecting { .. } => "Connecting...".into(),
-            ConnStatus::Error(e) => format!("Not connected: {}", e.chars().take(60).collect::<String>()),
-            ConnStatus::NotConfigured => "Not set up - open Settings".into(),
-        };
-        let hk = &self.settings.hotkeys;
-        let tab = |label: &str, key: &str| if key.is_empty() { label.to_string() } else { format!("{label}\t{key}") };
-        // every camera: checked when its window is open; a click opens or closes it
-        let mut cam_items = vec![];
-        for (i, c) in self.sorted_cameras().iter().enumerate() {
-            cam_items.push(MenuItem::Item { id: M_CAM + i as u32, text: c.name.clone(), enabled: c.connected, checked: self.cam_views.contains_key(&c.id), bold: false });
-        }
-        if cam_items.is_empty() {
-            cam_items.push(MenuItem::Item { id: 0, text: "(no cameras)".into(), enabled: false, checked: false, bold: false });
-        }
-        cam_items.push(MenuItem::Sep);
-        cam_items.push(MenuItem::Item { id: M_CLOSE_WINDOWS, text: "Close all camera windows".into(), enabled: !self.views.is_empty(), checked: false, bold: false });
-        let snooze_label = match self.snooze {
-            Snooze::Off => "Snooze alerts".to_string(),
-            Snooze::Forever => "Snoozed (until resumed)".to_string(),
-            Snooze::Until(t) => {
-                let mins = t.saturating_sub(mono_ms()).div_ceil(60_000);
-                format!("Snoozed ({mins} min left)")
-            }
-        };
-        let mut snooze = vec![
-            MenuItem::Item { id: M_SNOOZE_15, text: "15 minutes".into(), enabled: true, checked: false, bold: false },
-            MenuItem::Item { id: M_SNOOZE_60, text: "1 hour".into(), enabled: true, checked: false, bold: false },
-            MenuItem::Item { id: M_SNOOZE_FOREVER, text: "Until I resume".into(), enabled: true, checked: false, bold: false },
-        ];
-        if self.snooze != Snooze::Off {
-            snooze.insert(0, MenuItem::Item { id: M_RESUME, text: "Resume alerts".into(), enabled: true, checked: false, bold: true });
-            snooze.insert(1, MenuItem::Sep);
-        }
-        let version_line = match (&self.update.ready, &self.update.available) {
-            (Some((v, _)), _) => MenuItem::Item { id: M_UPDATE_NOW, text: format!("Update now to {v}"), enabled: true, checked: false, bold: false },
-            (None, Some(v)) => MenuItem::Item { id: M_UPDATE_NOW, text: format!("Update now to {v}"), enabled: true, checked: false, bold: false },
-            _ => MenuItem::Item { id: M_CHECK_UPDATES, text: format!("Porchlight {} - check for updates", porchlight::VERSION), enabled: true, checked: false, bold: false },
-        };
-        let items = vec![
-            MenuItem::Item { id: M_RECONNECT, text: format!("\u{25CF} {status}"), enabled: true, checked: false, bold: false },
-            MenuItem::Sep,
-            MenuItem::Sub { text: "Cameras".into(), items: cam_items },
-            MenuItem::Sub { text: snooze_label, items: snooze },
-            MenuItem::Item { id: M_HISTORY, text: "Alert history".into(), enabled: true, checked: false, bold: false },
-            MenuItem::Item { id: M_DISMISS, text: tab("Dismiss alert windows", &hk.dismiss), enabled: self.views.values().any(|v| v.try_borrow().map(|v| !v.permanent).unwrap_or(false)), checked: false, bold: false },
-            MenuItem::Item { id: M_SETTINGS, text: "Settings".into(), enabled: true, checked: false, bold: false },
-            MenuItem::Sep,
-            version_line,
-            MenuItem::Item { id: M_QUIT, text: "Quit".into(), enabled: true, checked: false, bold: false },
-        ];
-        tray::show_menu(items);
-    }
-
     // ---------------------------------------------------------------- tray flyout
 
     fn toggle_flyout(&mut self) {
@@ -1429,10 +1414,59 @@ impl App {
         self.fetch_fly_thumbs();
     }
 
+    /// Puts the camera in row `from` of the panel at row `to`, and remembers the order.
+    fn move_camera(&mut self, from: usize, to: usize) {
+        let ids = |v: Vec<Camera>| v.into_iter().map(|c| c.id).collect::<Vec<_>>();
+        let (all, visible) = (ids(self.sorted_cameras()), ids(self.panel_cameras()));
+        self.settings.camera_order = porchlight::core::panel::moved(&all, &visible, &self.settings.camera_order, from, to);
+        self.save();
+        self.refresh_history();
+    }
+
+    /// The menu of a camera row in the panel. The panel stays open behind it.
+    fn show_fly_cam_menu(&mut self, i: usize) {
+        let cams = self.panel_cameras();
+        let (Some(c), Some(owner)) = (cams.get(i), flyout::hwnd()) else { return };
+        let item = |id: u32, text: &str, enabled: bool| MenuItem::Item { id, text: text.into(), enabled, checked: false, bold: false };
+        let open = self.cam_views.contains_key(&c.id);
+        let items = vec![
+            item(1, if open { "Close window" } else { "Open window" }, c.connected),
+            MenuItem::Sep,
+            item(2, "Move up", i > 0),
+            item(3, "Move down", i + 1 < cams.len()),
+            MenuItem::Sep,
+            item(4, "Hide", true),
+        ];
+        match tray::choose(owner, items) {
+            Some(1) => self.toggle_camera(&c.id),
+            Some(2) => self.move_camera(i, i - 1),
+            Some(3) => self.move_camera(i, i + 1),
+            Some(4) => {
+                self.settings.hidden_cameras.push(c.id.clone());
+                self.save();
+                self.fill_hidden_cameras();
+            }
+            _ => {}
+        }
+    }
+
+    /// Shows the current theme, colours and icon everywhere.
+    pub fn restyle(&mut self) {
+        tray::icon_changed();
+        flyout::retheme();
+        for rc in self.views.values() {
+            if let Ok(mut v) = rc.try_borrow_mut() {
+                tray::set_window_icon(v.hwnd);
+                v.invalidate();
+            }
+        }
+        self.restyle_windows();
+    }
+
     fn fly_state(&self) -> FlyState {
         let now = now_ms();
         let cams = self
-            .sorted_cameras()
+            .panel_cameras()
             .iter()
             .map(|c| {
                 let last = self.history.iter().find(|e| e.camera_id == c.id);
@@ -1481,6 +1515,7 @@ impl App {
             status_kind,
             snooze,
             any_open: !self.views.is_empty(),
+            hidden: self.cameras.len() - self.panel_cameras().len(),
             setup: matches!(self.status, ConnStatus::NotConfigured),
         }
     }
@@ -1488,7 +1523,7 @@ impl App {
     /// Fetches a fresh picture of each camera for the flyout (at most once a minute each).
     fn fetch_fly_thumbs(&mut self) {
         let now = mono_ms();
-        for (i, c) in self.sorted_cameras().into_iter().enumerate() {
+        for (i, c) in self.panel_cameras().into_iter().enumerate() {
             if !c.connected || self.fly_fetching.contains(&c.id) {
                 continue;
             }
@@ -1526,7 +1561,7 @@ impl App {
         use flyout::Hit;
         match hit {
             Hit::Cam(i) => {
-                let cams = self.sorted_cameras();
+                let cams = self.panel_cameras();
                 let Some(c) = cams.get(i) else { return };
                 if !c.connected {
                     return;
@@ -1553,6 +1588,10 @@ impl App {
                 flyout::hide();
                 self.open_history();
             }
+            Hit::Quit => {
+                flyout::hide();
+                self.quit();
+            }
             Hit::Settings => {
                 flyout::hide();
                 self.open_settings(0);
@@ -1571,7 +1610,14 @@ impl App {
 
     fn sorted_cameras(&self) -> Vec<Camera> {
         let mut cams = self.cameras.clone();
-        cams.sort_by_key(|c| c.name.to_lowercase());
+        porchlight::core::panel::sort_cameras(&mut cams, &self.settings.camera_order, |c| &c.id, |c| &c.name);
+        cams
+    }
+
+    /// The cameras the tray panel shows.
+    fn panel_cameras(&self) -> Vec<Camera> {
+        let mut cams = self.sorted_cameras();
+        cams.retain(|c| !self.settings.hidden_cameras.contains(&c.id));
         cams
     }
 
@@ -1596,20 +1642,8 @@ impl App {
             M_SNOOZE_FOREVER => self.set_snooze(Snooze::Forever),
             M_RESUME => self.set_snooze(Snooze::Off),
             M_HISTORY => self.open_history(),
-            M_DISMISS => self.dismiss_all(),
             M_SETTINGS => self.open_settings(0),
-            M_RECONNECT => {
-                if matches!(self.status, ConnStatus::NotConfigured) {
-                    self.open_settings(0)
-                } else if !matches!(self.status, ConnStatus::Connected { .. }) {
-                    self.client.reconfigure(conn_config(&self.settings));
-                }
-            }
             M_UPDATE_NOW => self.update_now(),
-            M_CHECK_UPDATES => {
-                self.update.status = "Checking...".into();
-                self.start_update_check(true);
-            }
             M_QUIT => self.quit(),
             id if (500..508).contains(&id) => self.open_settings((id - 500) as i32),
             id if (M_VIEW..M_VIEW + 50).contains(&id) => self.on_view_menu(id - M_VIEW),
@@ -1760,6 +1794,7 @@ impl App {
     // ---------------------------------------------------------------- tick
 
     fn tick(&mut self) {
+        self.keep_accent();
         let now = mono_ms();
         let mut cursor = windows::Win32::Foundation::POINT::default();
         unsafe {

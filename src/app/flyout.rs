@@ -1,6 +1,7 @@
-//! The tray flyout (left-click on the tray icon): every camera with a recent picture. Click
+//! The tray flyout (a left or right click on the tray icon): every camera with a recent picture. Click
 //! cameras to open or close their windows; the flyout stays open, so several open in a row.
-//! Before setup, a button opens Settings. Follows the Windows light/dark theme and accent colour.
+//! Rows can be dragged into another order, and hidden with a right-click. Before setup, a button
+//! opens Settings. Theme and colours come from the Appearance settings.
 
 use crate::app::overlay::{font_handle, glyph, measure, Font};
 use crate::app::paint::G;
@@ -16,7 +17,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// A small camera picture (top-down BGRA).
@@ -52,6 +53,8 @@ pub struct FlyState {
     pub status_kind: StatusKind,
     pub snooze: Option<String>,
     pub any_open: bool,
+    /// Cameras left out of the list.
+    pub hidden: usize,
     /// Not set up yet: the big button opens Settings.
     pub setup: bool,
 }
@@ -64,6 +67,7 @@ pub enum Hit {
     Snooze,
     History,
     Settings,
+    Quit,
 }
 
 struct Fly {
@@ -76,6 +80,21 @@ struct Fly {
     focus: Option<usize>,
     scroll: i32,
     hidden_at: u64,
+    /// The tray icon it opened next to.
+    anchor: Rect,
+    drag: Option<Drag>,
+}
+
+/// A camera row being dragged to another place.
+#[derive(Clone, Copy)]
+struct Drag {
+    from: usize,
+    /// Where the button went down, and where in the row.
+    down_y: i32,
+    grab: i32,
+    y: i32,
+    /// Moved far enough to be a drag, not a click.
+    active: bool,
 }
 
 thread_local! {
@@ -123,6 +142,7 @@ struct Lay {
     settings: RECT,
     snooze: RECT,
     close_all: RECT,
+    quit: RECT,
 }
 
 fn px(v: f32, s: f32) -> i32 {
@@ -158,10 +178,14 @@ fn lay(n: usize, s: f32, max_h: i32, setup: bool) -> Lay {
     let history = rect(settings.left - px(4.0, s) - bs, hy, settings.left - px(4.0, s), hy + bs);
     let fb_h = px(36.0, s);
     let fy = footer_top + (footer_h - fb_h) / 2;
-    let half = (w - 2 * pad - px(8.0, s)) / 2;
-    let snooze = rect(pad, fy, pad + half, fy + fb_h);
-    let close_all = rect(w - pad - half, fy, w - pad, fy + fb_h);
-    Lay { w, h, pad, header_h, all, section_y, rows_top, rows_bottom, row_h, footer_top, history, settings, snooze, close_all }
+    let gap = px(4.0, s);
+    let qw = px(66.0, s);
+    let edge = px(8.0, s);
+    let half = (w - 2 * edge - 2 * gap - qw) / 2;
+    let snooze = rect(edge, fy, edge + half, fy + fb_h);
+    let close_all = rect(snooze.right + gap, fy, snooze.right + gap + half, fy + fb_h);
+    let quit = rect(w - edge - qw, fy, w - edge, fy + fb_h);
+    Lay { w, h, pad, header_h, all, section_y, rows_top, rows_bottom, row_h, footer_top, history, settings, snooze, close_all, quit }
 }
 
 impl Fly {
@@ -200,6 +224,9 @@ impl Fly {
         if inside(&l.close_all, x, y) && self.state.any_open {
             return Some(Hit::CloseAll);
         }
+        if inside(&l.quit, x, y) {
+            return Some(Hit::Quit);
+        }
         if y >= l.rows_top && y < l.rows_bottom {
             for i in 0..self.state.cams.len() {
                 if inside(&self.row_rect(&l, i), x, y) {
@@ -208,6 +235,13 @@ impl Fly {
             }
         }
         None
+    }
+
+    /// The place the dragged row would take if dropped now.
+    fn drop_at(&self, d: &Drag) -> usize {
+        let l = self.lay();
+        let mid = d.y - d.grab + l.row_h / 2 - l.rows_top + self.scroll;
+        (mid / l.row_h.max(1)).clamp(0, self.state.cams.len().max(1) as i32 - 1) as usize
     }
 
     fn max_scroll(&self) -> i32 {
@@ -236,8 +270,8 @@ impl Fly {
 
         // header: icon, name, status, history + settings
         unsafe {
-            let ic = crate::app::tray::app_icon();
             let isz = px(28.0, s);
+            let ic = crate::app::tray::app_icon(isz as u32);
             let _ = DrawIconEx(dc, l.pad, (l.header_h - isz) / 2 + px(2.0, s), ic, isz, isz, 0, None, DI_NORMAL);
         }
         let tx = l.pad + px(40.0, s);
@@ -272,7 +306,11 @@ impl Fly {
         // section label
         txt(rect(l.pad + px(2.0, s), l.section_y, l.w / 2, l.rows_top), "Cameras", em(12.0, 600), p.text_dim, left);
         if !self.state.cams.is_empty() {
-            txt(rect(l.w / 2, l.section_y, l.w - l.pad - px(2.0, s), l.rows_top), "Click to open or close", em(11.0, 400), p.text_faint, DT_RIGHT | DT_END_ELLIPSIS);
+            let hint = match self.state.hidden {
+                0 => "Click to open or close".to_string(),
+                n => format!("Click to open or close · {n} hidden"),
+            };
+            txt(rect(l.w / 3, l.section_y, l.w - l.pad - px(2.0, s), l.rows_top), &hint, em(11.0, 400), p.text_faint, DT_RIGHT | DT_END_ELLIPSIS);
         }
 
         // rows (clipped to the list area)
@@ -283,15 +321,37 @@ impl Fly {
         }
         let g2 = G::new(dc);
         if self.state.cams.is_empty() {
-            txt(rect(l.pad, l.rows_top, l.w - l.pad, l.rows_top + l.row_h), if self.state.setup { "Connect to your console to see cameras" } else { "No cameras yet" }, em(13.0, 400), p.text_faint, DT_CENTER);
+            txt(rect(l.pad, l.rows_top, l.w - l.pad, l.rows_top + l.row_h), if self.state.setup { "Connect to your console to see cameras" } else if self.state.hidden > 0 { "All cameras are hidden. Show them in Settings" } else { "No cameras yet" }, em(13.0, 400), p.text_faint, DT_CENTER);
         }
-        for (i, c) in self.state.cams.iter().enumerate() {
-            let r = self.row_rect(&l, i);
+        // while a row is dragged the others make room, and it is painted last, on top
+        let drag = self.drag.filter(|d| d.active);
+        let to = drag.map(|d| self.drop_at(&d));
+        let mut rows: Vec<usize> = (0..self.state.cams.len()).filter(|i| drag.map(|d| d.from != *i).unwrap_or(true)).collect();
+        rows.extend(drag.map(|d| d.from));
+        for i in rows {
+            let c = &self.state.cams[i];
+            let mut r = self.row_rect(&l, i);
+            let dragged = drag.map(|d| d.from == i).unwrap_or(false);
+            if let (Some(d), Some(to)) = (drag, to) {
+                if dragged {
+                    r.top = (d.y - d.grab).clamp(l.rows_top - l.row_h / 2, l.rows_bottom - l.row_h / 2);
+                } else if i > d.from && i <= to {
+                    r.top -= l.row_h;
+                } else if i < d.from && i >= to {
+                    r.top += l.row_h;
+                }
+                r.bottom = r.top + l.row_h;
+            }
             if r.bottom < l.rows_top || r.top > l.rows_bottom {
                 continue;
             }
-            let hot = self.hover == Some(Hit::Cam(i));
-            if hot || self.focus == Some(i) {
+            let hot = self.hover == Some(Hit::Cam(i)) && drag.is_none();
+            if dragged {
+                let (x, y, w, h) = (r.left, r.top + px(2.0, s), r.right - r.left, r.bottom - r.top - px(4.0, s));
+                let b = px(1.0, s).max(1);
+                g2.round_rect(x, y, w, h, 6.0 * s, p.accent, 255);
+                g2.round_rect(x + b, y + b, w - 2 * b, h - 2 * b, 5.0 * s, p.card, 255);
+            } else if hot || self.focus == Some(i) {
                 g2.round_rect(r.left, r.top + px(2.0, s), r.right - r.left, r.bottom - r.top - px(4.0, s), 6.0 * s, if hot && self.pressed == Some(Hit::Cam(i)) { p.pressed } else { p.hover }, 255);
             }
             if c.open {
@@ -312,7 +372,7 @@ impl Fly {
                     }
                 }
                 None => {
-                    g2.round_rect(tx, ty, tw, th, 5.0 * s, if p.dark { 0x3a3a3a } else { 0xe3e3e3 }, 255);
+                    g2.round_rect(tx, ty, tw, th, 5.0 * s, p.line, 255);
                     txt(rect(tx, ty, tx + tw, ty + th), glyph::CAMERA, icon(16.0), p.text_faint, DT_CENTER);
                 }
             }
@@ -345,7 +405,7 @@ impl Fly {
         // footer
         crate::app::gdi::fill(dc, rect(0, l.footer_top, l.w, l.footer_top + px(1.0, s).max(1)), crate::app::overlay::colorref(p.line));
         let snooze_label = self.state.snooze.clone().unwrap_or_else(|| "Snooze alerts".into());
-        for (hit, r, gl, label, enabled) in [(Hit::Snooze, l.snooze, glyph::QUIET, snooze_label.as_str(), true), (Hit::CloseAll, l.close_all, glyph::CLOSE_ALL, "Close windows", self.state.any_open)] {
+        for (hit, r, gl, label, enabled) in [(Hit::Snooze, l.snooze, glyph::QUIET, snooze_label.as_str(), true), (Hit::CloseAll, l.close_all, glyph::CLOSE_ALL, "Close windows", self.state.any_open), (Hit::Quit, l.quit, glyph::POWER, "Quit", true)] {
             if enabled && self.hover == Some(hit) {
                 g.round_rect(r.left, r.top, r.right - r.left, r.bottom - r.top, 5.0 * s, if self.pressed == Some(hit) { p.pressed } else { p.hover }, 255);
             }
@@ -357,10 +417,10 @@ impl Fly {
                 p.text
             };
             let f = em(13.0, 400);
-            let w = measure(label, f) + px(24.0, s);
+            let w = measure(label, f) + px(22.0, s);
             let x = (r.left + r.right) / 2 - w / 2;
             txt(rect(x, r.top, x + px(18.0, s), r.bottom), gl, icon(14.0), c, DT_LEFT);
-            txt(rect(x + px(24.0, s), r.top, r.right, r.bottom), label, f, c, left);
+            txt(rect(x + px(22.0, s), r.top, r.right, r.bottom), label, f, c, left);
         }
     }
 }
@@ -386,14 +446,9 @@ pub fn show(state: FlyState, anchor: Option<Rect>) {
         let _ = DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &pref as *const _ as *const _, 4);
         h
     });
-    unsafe {
-        let dark: i32 = pal.dark as i32;
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as *const _, 4);
-        let border = crate::app::overlay::colorref(if pal.dark { 0x454545 } else { 0xd5d5d5 }).0;
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border as *const _ as *const _, 4);
-    }
+    theme_frame(hwnd, &pal);
     FLY.with(|f| {
-        *f.borrow_mut() = Some(Fly { hwnd, state, pal, s, hover: None, pressed: None, focus: None, scroll: 0, hidden_at: 0 });
+        *f.borrow_mut() = Some(Fly { hwnd, state, pal, s, hover: None, pressed: None, focus: None, scroll: 0, hidden_at: 0, anchor, drag: None });
     });
     unsafe {
         let _ = SetWindowPos(hwnd, HWND_TOPMOST, r.x, r.y, r.w, r.h, SWP_SHOWWINDOW);
@@ -403,20 +458,70 @@ pub fn show(state: FlyState, anchor: Option<Rect>) {
     }
 }
 
-/// Refreshes what an open flyout shows (camera windows opened, pictures arrived).
+/// The window frame in the theme's colours.
+fn theme_frame(hwnd: HWND, pal: &Palette) {
+    unsafe {
+        let dark: i32 = pal.dark as i32;
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as *const _, 4);
+        let border = crate::app::overlay::colorref(porchlight::core::appearance::mix(pal.line, pal.text, 0.06)).0;
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border as *const _ as *const _, 4);
+    }
+}
+
+/// Uses the colours of the current theme from now on.
+pub fn retheme() {
+    FLY.with(|f| {
+        if let Some(fly) = f.borrow_mut().as_mut() {
+            fly.pal = theme::palette();
+            theme_frame(fly.hwnd, &fly.pal);
+            unsafe {
+                let _ = InvalidateRect(fly.hwnd, None, false);
+            }
+        }
+    });
+}
+
+pub fn hwnd() -> Option<HWND> {
+    FLY.with(|f| f.borrow().as_ref().map(|f| f.hwnd))
+}
+
+/// Refreshes what an open flyout shows (camera windows opened, pictures arrived, rows hidden).
 pub fn update(state: FlyState) {
-    let hwnd = FLY.with(|f| {
+    let place = FLY.with(|f| {
         let mut f = f.borrow_mut();
         let fly = f.as_mut()?;
         if !unsafe { IsWindowVisible(fly.hwnd) }.as_bool() {
             return None;
         }
+        let same = fly.state.cams.len() == state.cams.len() && fly.state.cams.iter().zip(&state.cams).all(|(a, b)| a.id == b.id);
+        let resize = fly.state.cams.len() != state.cams.len() || fly.state.setup != state.setup;
         fly.state = state;
-        Some(fly.hwnd)
+        if !same {
+            // the rows are not what they were: a drag would drop the wrong camera
+            fly.drag = None;
+            fly.pressed = None;
+            fly.focus = None;
+        }
+        let r = resize.then(|| {
+            let mon = crate::app::sys::monitors().into_iter().find(|m| m.full.intersects(&fly.anchor)).unwrap_or_else(|| crate::app::sys::monitor_for(""));
+            let l = lay(fly.state.cams.len(), fly.s, mon.work.h - px(24.0, fly.s), fly.state.setup);
+            flyout_rect(fly.anchor, mon.work, l.w, l.h, px(12.0, fly.s))
+        });
+        Some((fly.hwnd, r))
     });
-    if let Some(h) = hwnd {
+    if let Some((h, r)) = place {
         unsafe {
-            let _ = SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            let _ = match r {
+                Some(r) => SetWindowPos(h, HWND_TOPMOST, r.x, r.y, r.w, r.h, SWP_NOACTIVATE),
+                None => SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE),
+            };
+        }
+        FLY.with(|f| {
+            if let Some(fly) = f.borrow_mut().as_mut() {
+                fly.scroll = fly.scroll.clamp(0, fly.max_scroll());
+            }
+        });
+        unsafe {
             let _ = InvalidateRect(h, None, false);
         }
     }
@@ -431,6 +536,7 @@ pub fn hide() {
         let mut f = f.borrow_mut();
         let fly = f.as_mut()?;
         fly.hidden_at = mono_ms();
+        fly.drag = None;
         fly.hover = None;
         fly.pressed = None;
         Some(fly.hwnd)
@@ -474,6 +580,18 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             let changed = FLY.with(|f| {
                 let mut f = f.borrow_mut();
                 let Some(fly) = f.as_mut() else { return false };
+                if let Some(mut d) = fly.drag {
+                    d.y = y;
+                    d.active |= (y - d.down_y).abs() > px(6.0, fly.s);
+                    if d.active {
+                        // near the ends of a long list: scroll
+                        let l = fly.lay();
+                        let step = if y < l.rows_top + l.row_h / 3 { -1 } else if y > l.rows_bottom - l.row_h / 3 { 1 } else { 0 };
+                        fly.scroll = (fly.scroll + step * px(8.0, fly.s)).clamp(0, fly.max_scroll());
+                    }
+                    fly.drag = Some(d);
+                    return d.active;
+                }
                 let h = fly.hit(x, y);
                 let c = h != fly.hover;
                 fly.hover = h;
@@ -501,13 +619,41 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             FLY.with(|f| {
                 if let Some(fly) = f.borrow_mut().as_mut() {
                     fly.pressed = fly.hit(x, y);
+                    if let Some(Hit::Cam(i)) = fly.pressed {
+                        let top = fly.row_rect(&fly.lay(), i).top;
+                        fly.drag = Some(Drag { from: i, down_y: y, grab: y - top, y, active: false });
+                    }
                 }
             });
+            if FLY.with(|f| f.borrow().as_ref().map(|f| f.drag.is_some()).unwrap_or(false)) {
+                SetCapture(hwnd);
+            }
             let _ = InvalidateRect(hwnd, None, false);
             LRESULT(0)
         }
         WM_LBUTTONUP => {
             let (x, y) = lparam_xy(lp);
+            let dropped = FLY.with(|f| {
+                let mut f = f.borrow_mut();
+                let fly = f.as_mut()?;
+                let d = fly.drag.take().filter(|d| d.active)?;
+                fly.pressed = None;
+                let to = fly.drop_at(&Drag { y, ..d });
+                if d.from != to && d.from < fly.state.cams.len() {
+                    // shown at once; the app saves it and sends the new list
+                    let c = fly.state.cams.remove(d.from);
+                    fly.state.cams.insert(to, c);
+                }
+                Some((d.from, to))
+            });
+            let _ = ReleaseCapture();
+            if let Some((from, to)) = dropped {
+                let _ = InvalidateRect(hwnd, None, false);
+                if from != to {
+                    push(Cmd::FlyMove { from, to });
+                }
+                return LRESULT(0);
+            }
             let hit = FLY.with(|f| {
                 let mut f = f.borrow_mut();
                 let fly = f.as_mut()?;
@@ -522,6 +668,23 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             let _ = InvalidateRect(hwnd, None, false);
             if let Some(h) = hit {
                 push(Cmd::Flyout(h));
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            FLY.with(|f| {
+                if let Some(fly) = f.borrow_mut().as_mut() {
+                    fly.drag = None;
+                }
+            });
+            let _ = InvalidateRect(hwnd, None, false);
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            let (x, y) = lparam_xy(lp);
+            let cam = FLY.with(|f| f.borrow().as_ref().filter(|f| f.drag.is_none()).and_then(|f| f.hit(x, y)));
+            if let Some(Hit::Cam(i)) = cam {
+                push(Cmd::FlyCamMenu(i));
             }
             LRESULT(0)
         }
@@ -543,6 +706,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 let fly = f.as_mut()?;
                 let n = fly.state.cams.len();
                 match key {
+                    0x1B if fly.drag.is_some() => fly.drag = None,
                     0x1B => return Some(None),
                     0x28 if n > 0 => fly.focus = Some(fly.focus.map(|i| (i + 1).min(n - 1)).unwrap_or(0)),
                     0x26 if n > 0 => fly.focus = Some(fly.focus.map(|i| i.saturating_sub(1)).unwrap_or(0)),
@@ -576,15 +740,6 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 hide();
             }
             LRESULT(0)
-        }
-        WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
-            FLY.with(|f| {
-                if let Some(fly) = f.borrow_mut().as_mut() {
-                    fly.pal = theme::palette();
-                }
-            });
-            let _ = InvalidateRect(hwnd, None, false);
-            DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_CLOSE => {
             hide();

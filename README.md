@@ -5,11 +5,12 @@ care about, it opens that camera's live video in a corner of your screen. The wi
 its own a little after things go quiet. A doorbell ring becomes a call you can answer and talk
 through.
 
-It follows the Windows 11 look and your light or dark theme, and talks only to your console.
+It has the Windows 11 look, in light or dark, with 15 icons and matching color schemes to pick
+from, and it talks only to your console.
 
 <p>
   <img src="docs/flyout.png" alt="The tray panel: every camera with a recent picture" width="300">
-  <img src="docs/settings.png" alt="Settings: alert rules" width="520">
+  <img src="docs/settings.png" alt="Settings: the Appearance page with the 15 icons" width="520">
 </p>
 <p>
   <img src="docs/windows.png" alt="Alert windows stacked from the top-left corner, each with a red alert bar" width="600">
@@ -17,12 +18,15 @@ It follows the Windows 11 look and your light or dark theme, and talks only to y
 
 <sub>Pictures from demo mode (<code>--demo</code>), which uses test cameras.</sub>
 
-- **Tray panel**: left-click the tray icon for a panel with every camera and a recent picture
+- **Tray panel**: click the tray icon (left or right button) for a panel with every camera and a recent picture
   of each. Click cameras to open or close their windows; the panel stays open, so you can
-  open several in a row. Snooze, history and settings are one click away.
+  open several in a row. Snooze, close windows, history, settings and quit are in it too.
+  - Drag a camera up or down to change the order. It is used wherever cameras are listed.
+  - Right-click a camera to hide it from the panel. *Settings → Camera windows* lists hidden
+    cameras, with a button to show them again. Their alerts still work as your rules say.
 - **One window per camera.** Every camera, however it was opened, has one borderless window
   of live, low-latency video (libmpv, hardware decoding).
-  - A camera you open yourself (tray panel, tray menu, history, a notification) stays open
+  - A camera you open yourself (tray panel, history, a notification) stays open
     until you close it.
   - An alert on a camera that has no window opens one, which closes again a little after the
     alert ends. Move it, resize it or pin it and it stays.
@@ -77,6 +81,10 @@ It follows the Windows 11 look and your light or dark theme, and talks only to y
     an unanswered ring is logged as missed.
 - **Alert history**: the last 200 alerts with a picture, grouped by day, filtered by camera
   or kind. Click one to watch that camera live.
+- **Appearance** (*Settings → Appearance*): follow the Windows theme (the default), or always
+  light or dark. Pick one of 15 icons for the notification area, the windows and their taskbar
+  buttons. Each icon has a color scheme, which follows the icon unless you turn that off and
+  pick another. The *Default* scheme is neutral, with your Windows accent color.
 - **Hotkeys** you can change (Ctrl+Alt+D close alert windows, Ctrl+Alt+S snooze, Ctrl+Alt+A
   answer), and an option to start with Windows.
 - **Secure by default**: the console certificate is pinned the first time Porchlight connects
@@ -120,7 +128,7 @@ It follows the Windows 11 look and your light or dark theme, and talks only to y
    - On the first connection Porchlight remembers the console's certificate. If the
      certificate ever changes, Porchlight refuses to connect until you press *Forget
      certificates*. That only happens after a console reset or a certificate replacement.
-5. Optional: under *About*, tick *Start with Windows*.
+5. Optional: under *General*, turn on *Start with Windows*.
 
 ### Watching from away (VPN)
 

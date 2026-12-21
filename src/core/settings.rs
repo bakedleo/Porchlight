@@ -1,6 +1,7 @@
 //! The settings file (%AppData%\Porchlight\settings.json). Secrets are stored DPAPI-encrypted
 //! (base64) by the app; this module only holds the shape, defaults and export/import.
 
+use crate::core::appearance::Appearance;
 use crate::core::placement::Corner;
 use crate::core::rules::{default_rules, Rule};
 use serde::{Deserialize, Serialize};
@@ -183,6 +184,11 @@ pub struct Settings {
     pub snapshot_dir: String,
     /// Sound volume per camera id, 0..=100 (missing = 100).
     pub volumes: BTreeMap<String, u32>,
+    pub appearance: Appearance,
+    /// Camera ids in the order the user gave them in the tray panel; others follow by name.
+    pub camera_order: Vec<String>,
+    /// Camera ids left out of the tray panel. Their alerts still work.
+    pub hidden_cameras: Vec<String>,
 }
 
 impl Default for Settings {
@@ -198,6 +204,9 @@ impl Default for Settings {
             quiet: Quiet::default(),
             snapshot_dir: String::new(),
             volumes: BTreeMap::new(),
+            appearance: Appearance::default(),
+            camera_order: vec![],
+            hidden_cameras: vec![],
         }
     }
 }
@@ -248,6 +257,7 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+    use crate::core::appearance::ThemeMode;
     use super::*;
 
     #[test]
@@ -273,6 +283,30 @@ mod tests {
         let imported = other.import_json(&out).unwrap();
         assert_eq!(imported.connection.addresses, vec!["192.168.1.1".to_string()]);
         assert_eq!(imported.connection.api_key_enc, "LOCAL");
+    }
+
+    #[test]
+    fn settings_from_1_1_get_the_new_defaults() {
+        // a 1.1.1 file: no appearance, camera order or hidden cameras; the rest stays
+        let old = r#"{"version":2,"windows":{"defaultWidth":560},"doorbell":{"ringTimeoutS":30},"volumes":{"a":40}}"#;
+        let s = Settings::from_json(old).unwrap();
+        assert_eq!(s.appearance, Appearance::default());
+        assert_eq!(s.appearance.theme, ThemeMode::Windows);
+        assert_eq!((s.appearance.icon.as_str(), s.appearance.match_icon), ("original", true));
+        assert!(s.camera_order.is_empty() && s.hidden_cameras.is_empty());
+        assert_eq!((s.windows.default_width, s.doorbell.ring_timeout_s, s.volumes["a"]), (560, 30, 40));
+    }
+
+    #[test]
+    fn appearance_is_saved_and_survives_unknown_values() {
+        let mut s = Settings::default();
+        s.appearance = Appearance { theme: ThemeMode::Dark, icon: "neon".into(), scheme: "honey".into(), match_icon: false };
+        s.camera_order = vec!["b".into(), "a".into()];
+        s.hidden_cameras = vec!["c".into()];
+        assert_eq!(Settings::from_json(&s.to_json()).unwrap(), s);
+        let odd = Settings::from_json(r#"{"version":2,"appearance":{"theme":"sepia","icon":"disco"}}"#).unwrap();
+        assert_eq!(odd.appearance.theme, ThemeMode::Windows);
+        assert_eq!(crate::core::icon::icon_style(&odd.appearance.icon).id, "original");
     }
 
     #[test]

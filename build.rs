@@ -1,4 +1,4 @@
-// Build script: draws the app icon (PNG for the Slint windows, .ico for the exe), compiles the
+// Build script: draws the icon pack (assets/icons, and the .ico for the exe), compiles the
 // Slint UI, and on Windows embeds the icon, version info and manifest.
 
 #[allow(dead_code)]
@@ -62,15 +62,26 @@ fn main() {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let assets = manifest_dir.join("assets");
     std::fs::create_dir_all(&assets).unwrap();
-    write_if_changed(&assets.join("icon-64.png"), &png(64, &icon::render_icon(64, None)));
+    let _ = std::fs::remove_file(assets.join("icon-64.png"));
+    let icons = assets.join("icons");
+    std::fs::create_dir_all(&icons).unwrap();
+    let png_of = |i: &icon::IconStyle, s: u32| png(s, &icon::render_icon(i, s, None));
+    for (n, i) in icon::ICONS.iter().enumerate() {
+        let base = format!("{:02}-{}", n + 1, i.id);
+        let big = png_of(i, 256);
+        write_if_changed(&icons.join(format!("{base}.svg")), icon::svg_file(i).as_bytes());
+        write_if_changed(&icons.join(format!("{base}.ico")), &icon::ico_file(i, &icon::ICO_SIZES, &big));
+        write_if_changed(&icons.join(format!("{base}.png")), &big);
+    }
 
     slint_build::compile("ui/app.slint").expect("Slint UI");
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
         let ico = out.join("porchlight.ico");
-        std::fs::write(&ico, icon::ico_file(&[16, 20, 24, 32, 40, 48, 64, 256])).unwrap();
-        write_if_changed(&assets.join("porchlight.ico"), &icon::ico_file(&[16, 20, 24, 32, 40, 48, 64, 256]));
+        let file = icon::ico_file(&icon::ICONS[0], &icon::ICO_SIZES, &png_of(&icon::ICONS[0], 256));
+        std::fs::write(&ico, &file).unwrap();
+        write_if_changed(&assets.join("porchlight.ico"), &file);
         let manifest = out.join("porchlight.manifest");
         std::fs::write(&manifest, MANIFEST).unwrap();
         let ver = std::env::var("CARGO_PKG_VERSION").unwrap();

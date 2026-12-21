@@ -41,7 +41,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let dc = BeginPaint(hwnd, &mut ps);
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
-            let accent = crate::app::theme::accent(crate::app::theme::is_dark());
+            let accent = crate::app::theme::palette().accent;
             let fill = CreateSolidBrush(colorref(accent));
             FillRect(dc, &rc, fill);
             let _ = DeleteObject(fill);

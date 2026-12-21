@@ -129,7 +129,6 @@ fn main() {
     );
 
 
-    app::theme::allow_dark_menus();
     app::toast::register();
     app::tray::create();
     let first_run = !app::sys::config_dir().join("settings.json").exists();
@@ -168,7 +167,7 @@ fn main() {
     }
 }
 
-/// Test hook: `--script "2000:menu=20,4000:traymenu=1400x900,6000:hotkey=3"` queues commands at
+/// Test hook: `--script "2000:menu=20,4000:traymenu,6000:hotkey=3"` queues commands at
 /// the given times (ms after start), so menus and windows can be checked without clicking.
 #[cfg(windows)]
 fn run_script(script: &str) {
@@ -182,12 +181,11 @@ fn run_script(script: &str) {
             "menu" => push(Cmd::Menu(arg.parse().unwrap_or(0))),
             "trayclick" => push(Cmd::TrayClick),
             "hotkey" => push(Cmd::Hotkey(arg.parse().unwrap_or(0))),
-            "traymenu" => {
-                let (x, y) = arg.split_once('x').map(|(x, y)| (x.parse().unwrap_or(800), y.parse().unwrap_or(600))).unwrap_or((800, 600));
-                app::tray::SCRIPTED_MENU.with(|s| *s.borrow_mut() = Some((x, y, 8000)));
-                push(Cmd::TrayMenu);
-            }
+            "traymenu" => push(Cmd::TrayMenu),
             "quit" => push(Cmd::Menu(99)),
+            "history" => push(Cmd::FillHistory(arg.parse().unwrap_or(10))),
+            // stands in for the Windows theme; the app looks again when Windows sends WM_SETTINGCHANGE
+            "wintheme" => std::env::set_var("PORCHLIGHT_THEME", arg),
             "panic" => panic!("scripted test panic"),
             other => log::warn!("script: unknown action {other}"),
         });

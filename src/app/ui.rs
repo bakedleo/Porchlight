@@ -6,9 +6,13 @@ use crate::app::client::ConnStatus;
 use crate::app::state::{conn_config, App};
 use crate::app::sys;
 use crate::app::ui_queue::{push, Cmd};
-use crate::{Check, HistoryRow, HistoryWindow, Look, RuleRow, SettingsWindow};
+use crate::app::{theme, tray};
+use crate::{Check, HistoryRow, HistoryWindow, IconTile, Look, RuleRow, SettingsWindow};
 use porchlight::core::model::AlertType;
 use porchlight::core::rules::{format_schedule, parse_schedule, Action, Rule};
+use porchlight::core::appearance::{ThemeMode, DEFAULT_SCHEME};
+use porchlight::core::icon::{icon_style, render_icon, IconStyle, ICONS};
+use porchlight::core::panel::sort_cameras;
 use porchlight::core::placement::Corner;
 use porchlight::core::settings::{AuthMode, TalkMode, UpdateChannel, UpdateMode};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
@@ -45,6 +49,9 @@ pub enum UiAct {
     BrowseSnapshots,
     OpenSnapshots,
     SaveGeneral,
+    SaveAppearance,
+    PickIcon(i32),
+    ShowCamera(i32),
 }
 
 fn q(a: UiAct) {
@@ -109,19 +116,21 @@ impl App {
             };
             w.global::<Look>().set_icon_font(s(crate::app::overlay::icon_face()));
             wire_settings(&w);
-            if let Ok(t) = std::env::var("PORCHLIGHT_THEME") {
-                w.invoke_set_scheme(t == "dark");
-            }
+            w.set_icons(ModelRc::new(VecModel::from(ICONS.iter().map(|i| IconTile { name: s(i.name), image: icon_image(i, 96) }).collect::<Vec<_>>())));
+            w.set_scheme_names(strings(std::iter::once("Default").chain(ICONS.iter().map(|i| i.name)).map(String::from).collect()));
             self.settings_win = Some(w);
             self.fill_settings();
         } else {
             self.fill_settings();
         }
+        self.restyle_windows();
         let w = self.settings_win.as_ref().unwrap();
         w.set_page(page);
         if let Err(e) = w.show() {
             log::error!("cannot show window: {e}");
         }
+        self.restyle_windows();
+        let w = self.settings_win.as_ref().unwrap();
         bring_to_front(w.window());
     }
 
@@ -182,10 +191,108 @@ impl App {
         w.set_quiet_schedule(s(&st.quiet.schedule));
         w.set_quiet_doorbell(st.quiet.doorbell_rings);
         w.set_general_status(s(""));
+        self.fill_appearance();
+        self.fill_hidden_cameras();
         self.fill_devices();
         self.fill_rules(-1);
         self.refresh_settings_status();
         self.refresh_update_ui();
+    }
+
+    fn fill_appearance(&self) {
+        let Some(w) = &self.settings_win else { return };
+        let a = &self.settings.appearance;
+        w.set_theme_index(match a.theme {
+            ThemeMode::Windows => 0,
+            ThemeMode::Light => 1,
+            ThemeMode::Dark => 2,
+        });
+        w.set_match_icon(a.match_icon);
+        w.set_scheme_index(ICONS.iter().position(|i| i.id == a.scheme).map(|i| i as i32 + 1).unwrap_or(0));
+        let icon = icon_style(&a.icon);
+        w.set_icon_index(ICONS.iter().position(|i| i.id == icon.id).unwrap_or(0) as i32);
+        w.set_tray_preview(icon_image(icon, (16.0 * w.window().scale_factor()).round() as u32));
+    }
+
+    /// Cameras left out of the tray panel, in the user's order (also ones that are away).
+    fn hidden_cameras(&self) -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = self.settings.hidden_cameras.iter().map(|id| (id.clone(), self.camera(id).map(|c| c.name.clone()).unwrap_or_else(|| "(camera not connected)".into()))).collect();
+        sort_cameras(&mut v, &self.settings.camera_order, |c| &c.0, |c| &c.1);
+        v
+    }
+
+    pub fn fill_hidden_cameras(&self) {
+        if let Some(w) = &self.settings_win {
+            w.set_hidden_cameras(strings(self.hidden_cameras().into_iter().map(|c| c.1).collect()));
+        }
+    }
+
+    /// Theme, colours and icon of the Settings and history windows.
+    pub fn restyle_windows(&self) {
+        let p = theme::palette();
+        let icon = icon_image(theme::icon(), 128);
+        let look = |l: Look| {
+            l.set_app_icon(icon.clone());
+            l.set_dark(p.dark);
+            l.set_page(rgb(p.bg));
+            l.set_card(rgb(p.card));
+            l.set_card_hover(rgb(p.card_hover));
+            l.set_card_border(rgb(p.border));
+            l.set_nav_hover(rgb(p.hover));
+            l.set_line(rgb(p.line));
+            l.set_text(rgb(p.text));
+            l.set_text_dim(rgb(p.text_dim));
+            l.set_text_faint(rgb(p.text_faint));
+            l.set_accent(rgb(p.accent));
+            l.set_ok(rgb(p.ok));
+            l.set_warn(rgb(p.warn));
+            l.set_bad(rgb(p.err));
+        };
+        if let Some(w) = &self.settings_win {
+            look(w.global::<Look>());
+            w.invoke_set_scheme(p.dark);
+        }
+        if let Some(w) = &self.history_win {
+            look(w.global::<Look>());
+            w.invoke_set_scheme(p.dark);
+        }
+        self.style_frames();
+    }
+
+    /// Title bars and icons. Slint makes a window a moment after `show`: tries again until then.
+    /// (Cheap on purpose: work here keeps the event loop from getting to that window.)
+    fn style_frames(&self) {
+        let p = theme::palette();
+        let windows = [self.settings_win.as_ref().map(|w| w.window()), self.history_win.as_ref().map(|w| w.window())];
+        let done = windows.into_iter().flatten().filter(|w| w.is_visible()).fold(true, |ok, w| style_window(w, &p) && ok);
+        self.styled.set(done);
+        if !done {
+            slint::Timer::single_shot(std::time::Duration::from_millis(60), || push(Cmd::Tick));
+        }
+    }
+
+    /// Slint takes the Windows accent colour whenever a window opens or the Windows theme
+    /// changes; this puts the scheme's one back. Cheap when nothing changed.
+    pub fn keep_accent(&self) {
+        if !self.styled.get() {
+            self.style_frames();
+        }
+        let c = rgb(theme::palette().accent);
+        for w in [self.settings_win.as_ref().map(|w| w.window()), self.history_win.as_ref().map(|w| w.window())].into_iter().flatten() {
+            set_widget_accent(w, c);
+        }
+    }
+
+    /// A small decoded picture for a history row.
+    fn history_picture(&self, path: &str) -> Option<slint::Image> {
+        if let Some(i) = self.history_pics.borrow().get(path) {
+            return Some(i.clone());
+        }
+        let small = porchlight::core::thumbs::shrink(&std::fs::read(path).ok()?, porchlight::core::thumbs::THUMB_W)?;
+        let px = image::load_from_memory(&small).ok()?.to_rgba8();
+        let img = slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(&px, px.width(), px.height()));
+        self.history_pics.borrow_mut().insert(path.to_string(), img.clone());
+        Some(img)
     }
 
     fn fill_devices(&mut self) {
@@ -225,7 +332,7 @@ impl App {
                 cams.push((id.clone(), "(removed camera)".into(), true));
             }
         }
-        cams.sort_by_key(|c| c.1.to_lowercase());
+        sort_cameras(&mut cams, &self.settings.camera_order, |c| &c.0, |c| &c.1);
         self.rule_cams = cams;
         self.rule_types = RULE_TYPES.iter().map(|t| (*t, r.types.contains(t))).collect();
         self.push_rule_checks();
@@ -335,9 +442,6 @@ impl App {
             match HistoryWindow::new() {
                 Ok(w) => {
                     w.global::<Look>().set_icon_font(s(crate::app::overlay::icon_face()));
-                    if let Ok(t) = std::env::var("PORCHLIGHT_THEME") {
-                        w.invoke_set_scheme(t == "dark");
-                    }
                     w.on_open_camera(|id| q(UiAct::HistoryOpen(id.to_string())));
                     w.on_filter_changed(|| q(UiAct::HistoryFilter));
                     w.on_clear(|| q(UiAct::HistoryClear));
@@ -350,10 +454,13 @@ impl App {
             }
         }
         self.refresh_history();
+        self.restyle_windows();
         let w = self.history_win.as_ref().unwrap();
         if let Err(e) = w.show() {
             log::error!("cannot show window: {e}");
         }
+        self.restyle_windows();
+        let w = self.history_win.as_ref().unwrap();
         bring_to_front(w.window());
     }
 
@@ -367,7 +474,7 @@ impl App {
                 cams.push((e.camera_id.clone(), e.camera_name.clone()));
             }
         }
-        cams.sort_by_key(|c| c.1.to_lowercase());
+        sort_cameras(&mut cams, &self.settings.camera_order, |c| &c.0, |c| &c.1);
         let mut names = vec!["All cameras".to_string()];
         names.extend(cams.iter().map(|c| c.1.clone()));
         let ci = (w.get_camera_filter().max(0) as usize).min(cams.len());
@@ -390,6 +497,7 @@ impl App {
                 _ => true,
             }
         };
+        self.history_pics.borrow_mut().retain(|p, _| self.history.iter().any(|e| e.thumbnail.as_deref() == Some(p.as_str())));
         let today = chrono::Local::now().date_naive();
         let mut last_day = None;
         let mut rows: Vec<HistoryRow> = vec![];
@@ -414,7 +522,7 @@ impl App {
             };
             let first = last_day.as_ref() != Some(&day);
             last_day = Some(day.clone());
-            let img = e.thumbnail.as_ref().and_then(|p| slint::Image::load_from_path(std::path::Path::new(p)).ok());
+            let img = e.thumbnail.as_ref().and_then(|p| self.history_picture(p));
             rows.push(HistoryRow {
                 time: s(&time),
                 day: s(&day),
@@ -666,6 +774,8 @@ impl App {
                             if addr_changed && !self.args.demo {
                                 self.client.reconfigure(conn_config(&self.settings));
                             }
+                            theme::set_appearance(&self.settings.appearance);
+                            self.restyle();
                             self.fill_settings();
                             "Imported. Your saved API key and password were kept.".to_string()
                         }
@@ -723,12 +833,82 @@ impl App {
                     Err(e) => w.set_general_status(s(&e)),
                 }
             }
+            UiAct::SaveAppearance => {
+                let Some(w) = &self.settings_win else { return };
+                let a = &mut self.settings.appearance;
+                a.theme = match w.get_theme_index() {
+                    1 => ThemeMode::Light,
+                    2 => ThemeMode::Dark,
+                    _ => ThemeMode::Windows,
+                };
+                let matched = w.get_match_icon();
+                if a.match_icon && !matched {
+                    // start from the colours on screen
+                    a.scheme = a.icon.clone();
+                } else {
+                    a.scheme = usize::try_from(w.get_scheme_index() - 1).ok().and_then(|i| ICONS.get(i)).map(|i| i.id).unwrap_or(DEFAULT_SCHEME).into();
+                }
+                a.match_icon = matched;
+                self.appearance_changed();
+            }
+            UiAct::PickIcon(i) => {
+                if let Some(i) = ICONS.get(i.max(0) as usize) {
+                    self.settings.appearance.icon = i.id.into();
+                    self.appearance_changed();
+                }
+            }
+            UiAct::ShowCamera(i) => {
+                if let Some((id, _)) = self.hidden_cameras().get(i.max(0) as usize) {
+                    self.settings.hidden_cameras.retain(|h| h != id);
+                    self.save();
+                    self.fill_hidden_cameras();
+                }
+            }
             UiAct::HistoryClear => {
                 self.history = porchlight::core::misc::History::new(200);
                 self.refresh_history();
             }
         }
     }
+}
+
+impl App {
+    fn appearance_changed(&mut self) {
+        self.save();
+        theme::set_appearance(&self.settings.appearance);
+        self.fill_appearance();
+        self.restyle();
+    }
+}
+
+fn rgb(c: u32) -> slint::Color {
+    slint::Color::from_rgb_u8((c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+
+fn icon_image(i: &IconStyle, size: u32) -> slint::Image {
+    let px: Vec<u8> = render_icon(i, size, None).iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, (p >> 24) as u8]).collect();
+    slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(&px, size, size))
+}
+
+/// Buttons, switches and lists take their accent from here (hue and strength; Slint keeps the
+/// lightness Windows uses). Not public API in Slint, so its version is pinned in Cargo.toml.
+fn set_widget_accent(w: &slint::Window, c: slint::Color) {
+    slint::private_unstable_api::re_exports::WindowInner::from_pub(w).context().set_accent_color(c);
+}
+
+/// Icon, title bar theme and accent of a Slint window. False while its native window does not
+/// exist yet (Slint makes it a moment after `show`).
+fn style_window(w: &slint::Window, p: &theme::Palette) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    set_widget_accent(w, rgb(p.accent));
+    let handle = w.window_handle();
+    let Ok(h) = handle.window_handle() else { return false };
+    if let RawWindowHandle::Win32(h) = h.as_raw() {
+        let hwnd = windows::Win32::Foundation::HWND(h.hwnd.get() as *mut _);
+        tray::set_window_icon(hwnd);
+        sys::set_title_bar(hwnd, p.dark, p.bg, p.text);
+    }
+    true
 }
 
 fn wire_settings(w: &SettingsWindow) {
@@ -757,6 +937,9 @@ fn wire_settings(w: &SettingsWindow) {
     w.on_open_log_folder(|| q(UiAct::OpenLogFolder));
     w.on_browse_snapshots(|| q(UiAct::BrowseSnapshots));
     w.on_open_snapshots(|| q(UiAct::OpenSnapshots));
+    w.on_save_appearance(|| q(UiAct::SaveAppearance));
+    w.on_pick_icon(|i| q(UiAct::PickIcon(i)));
+    w.on_show_camera(|i| q(UiAct::ShowCamera(i)));
     w.on_save_general(|| q(UiAct::SaveGeneral));
     w.window().on_close_requested(|| {
         q(UiAct::SettingsClosed);

@@ -18,6 +18,12 @@ pub enum Cmd {
     /// A move or resize ended; `slot` is the stack position it was dropped on, if any.
     Moved { view: u64, slot: Option<usize> },
     TrayMenu,
+    /// Windows changed its theme or accent colour.
+    ThemeChanged,
+    /// A camera row of the tray panel was dragged to another place (rows as shown).
+    FlyMove { from: usize, to: usize },
+    /// Right-click on a camera row of the tray panel.
+    FlyCamMenu(usize),
     TrayClick,
     BalloonClick,
     Menu(u32),
@@ -26,6 +32,9 @@ pub enum Cmd {
     Client(ToUi),
     /// Snapshot saved for the history entry of this camera (path).
     Thumbnail { camera: String, when_ms: i64, path: String },
+    /// Test hook: fills the alert history, with the pictures found in the data folder.
+    FillHistory(usize),
+    /// Test hook: scrolls, hovers, filters and refreshes the open history window for a while.
     /// A stream URL arrived for a view (or an error text).
     StreamUrl { view: u64, url: Result<crate::app::client::StreamPick, String> },
     /// A talkback session for a call view is ready (or failed).

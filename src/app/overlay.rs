@@ -46,6 +46,7 @@ pub mod glyph {
     pub const SETTINGS: &str = "\u{E713}";
     pub const BACK_TO_STACK: &str = "\u{E90E}";
     pub const HISTORY: &str = "\u{E81C}";
+    pub const POWER: &str = "\u{E7E8}";
     pub const QUIET: &str = "\u{E708}";
     pub const CHECK: &str = "\u{E73E}";
     pub const CLOSE_ALL: &str = "\u{E894}";
@@ -56,7 +57,26 @@ pub const BLACK: u32 = 0x000000;
 pub const GREEN: u32 = 0x16a34a;
 pub const GREEN_LIGHT: u32 = 0x4ade80;
 pub const RED: u32 = 0xdc2626;
-pub const BLUE: u32 = 0x3b82f6;
+
+/// How controls over video look in this theme: dark translucent, or light with dark symbols.
+#[derive(Clone, Copy)]
+pub struct Chrome {
+    pub bg: (u32, f32),
+    pub hot: (u32, f32),
+    pub pressed: (u32, f32),
+    pub fg: u32,
+    pub accent: u32,
+    pub on_accent: u32,
+}
+
+pub fn chrome() -> Chrome {
+    let p = crate::app::theme::palette();
+    if p.dark {
+        Chrome { bg: (p.bg, 0.55), hot: (p.hover, 0.9), pressed: (p.line, 1.0), fg: WHITE, accent: p.accent, on_accent: p.on_accent }
+    } else {
+        Chrome { bg: (p.card, 0.88), hot: (p.hover, 1.0), pressed: (p.pressed, 1.0), fg: p.text, accent: p.accent, on_accent: p.on_accent }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Align {
@@ -145,52 +165,57 @@ impl Scene {
         self.hits.iter().rev().find(|(_, r)| contains(r, x, y)).map(|(b, _)| *b)
     }
 
+    /// The round face of a button; returns the colour for its symbol.
+    fn button_face(&mut self, r: RECT, st: BtnState) -> u32 {
+        let radius = (r.bottom - r.top).min(r.right - r.left);
+        let c = chrome();
+        if st.on {
+            self.fill(r, radius, c.accent, if st.hot { 1.0 } else { 0.92 });
+            return c.on_accent;
+        }
+        let (color, opacity) = if st.pressed { c.pressed } else if st.hot { c.hot } else { c.bg };
+        self.fill(r, radius, color, opacity);
+        c.fg
+    }
+
     /// A round icon button over video.
     pub fn icon_button(&mut self, btn: Btn, r: RECT, glyph: &str, st: BtnState) {
-        let radius = (r.bottom - r.top).min(r.right - r.left);
-        if st.on {
-            self.fill(r, radius, BLUE, if st.hot { 1.0 } else { 0.9 });
-        } else if st.pressed {
-            self.fill(r, radius, WHITE, 0.32);
-        } else if st.hot {
-            self.fill(r, radius, WHITE, 0.2);
-        } else {
-            self.fill(r, radius, BLACK, 0.28);
-        }
+        let fg = self.button_face(r, st);
         let size = (r.bottom - r.top) as f32 * 0.5;
-        self.text(r, glyph, Font::icon(size), WHITE, 1.0, Align::Center, false);
+        self.text(r, glyph, Font::icon(size), fg, 1.0, Align::Center, false);
         self.hits.push((btn, r));
     }
 
     /// A small text button over video (HD, 1x).
     pub fn label_button(&mut self, btn: Btn, r: RECT, label: &str, st: BtnState) {
-        let radius = (r.bottom - r.top).min(r.right - r.left);
-        if st.on {
-            self.fill(r, radius, BLUE, if st.hot { 1.0 } else { 0.9 });
-        } else if st.hot || st.pressed {
-            self.fill(r, radius, WHITE, if st.pressed { 0.32 } else { 0.2 });
-        } else {
-            self.fill(r, radius, BLACK, 0.28);
-        }
+        let fg = self.button_face(r, st);
         let size = (r.bottom - r.top) as f32 * 0.44;
-        self.text(r, label, Font::text(size, 700), WHITE, 1.0, Align::Center, false);
+        self.text(r, label, Font::text(size, 700), fg, 1.0, Align::Center, false);
         self.hits.push((btn, r));
     }
 
-    /// A filled pill with an icon and a label (Answer, Hang up).
-    pub fn pill_button(&mut self, btn: Btn, r: RECT, glyph: &str, label: &str, color: u32, st: BtnState) {
+    /// A filled pill with an icon and a label (Answer, Hang up). `color`: None for a neutral one,
+    /// else its colour and the text colour on it.
+    pub fn pill_button(&mut self, btn: Btn, r: RECT, glyph: &str, label: &str, color: Option<(u32, u32)>, st: BtnState) {
         let h = r.bottom - r.top;
-        let c = if st.pressed { shade(color, -0.15) } else if st.hot { shade(color, 0.12) } else { color };
-        self.fill(r, h, c, if color == BLACK { 0.5 } else { 1.0 });
+        let ch = chrome();
+        let (face, opacity, fg) = match color {
+            Some((c, fg)) => (if st.pressed { shade(c, -0.15) } else if st.hot { shade(c, 0.12) } else { c }, 1.0, fg),
+            None => {
+                let (c, o) = if st.pressed { ch.pressed } else if st.hot { ch.hot } else { ch.bg };
+                (c, o.max(0.75), ch.fg)
+            }
+        };
+        self.fill(r, h, face, opacity);
         let font = Font::text(h as f32 * 0.38, 600);
         let icon = Font::icon(h as f32 * 0.38);
         let tw = measure(label, font);
         let iw = if glyph.is_empty() { 0 } else { measure(glyph, icon) + (h as f32 * 0.22) as i32 };
         let x = (r.left + r.right) / 2 - (tw + iw) / 2;
         if !glyph.is_empty() {
-            self.text(rect(x, r.top, x + iw, r.bottom), glyph, icon, WHITE, 1.0, Align::Left, false);
+            self.text(rect(x, r.top, x + iw, r.bottom), glyph, icon, fg, 1.0, Align::Left, false);
         }
-        self.text(rect(x + iw, r.top, x + iw + tw + 2, r.bottom), label, font, WHITE, 1.0, Align::Left, false);
+        self.text(rect(x + iw, r.top, x + iw + tw + 2, r.bottom), label, font, fg, 1.0, Align::Left, false);
         self.hits.push((btn, r));
     }
 
@@ -217,10 +242,11 @@ impl Scene {
         let pad = self.px(14.0);
         let (cx, cy) = (self.w / 2, self.h / 2);
         let box_r = rect(cx - tw / 2 - pad, cy - th / 2 - pad * 2 / 3, cx + tw / 2 + pad, cy + th / 2 + pad * 2 / 3);
-        self.fill(box_r, self.px(10.0), BLACK, 0.55);
+        let c = chrome();
+        self.fill(box_r, self.px(10.0), c.bg.0, 0.85);
         for (i, l) in lines.iter().enumerate() {
             let top = cy - th / 2 + i as i32 * line_h;
-            self.text(rect(box_r.left, top, box_r.right, top + line_h), l, font, 0xe5e7eb, 1.0, Align::Center, false);
+            self.text(rect(box_r.left, top, box_r.right, top + line_h), l, font, c.fg, 1.0, Align::Center, false);
         }
     }
 

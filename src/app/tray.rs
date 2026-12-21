@@ -1,7 +1,8 @@
-//! Tray icon, its menu, balloon notifications and global hotkeys, on one hidden window.
+//! Tray icon, menus, balloon notifications and global hotkeys, on one hidden window.
 
 use crate::app::sys::wide;
 use crate::app::ui_queue::{push, Cmd};
+use crate::app::theme;
 use porchlight::core::icon::render_icon;
 use std::cell::RefCell;
 use windows::core::PCWSTR;
@@ -39,15 +40,42 @@ thread_local! {
 pub struct Tray {
     pub hwnd: HWND,
     icon: HICON,
+    dot: u32,
     tip: String,
 }
 
-pub fn app_icon() -> HICON {
-    make_icon(32, None)
+thread_local! {
+    /// The icons in use by size. Kept: drawing one makes a Windows object, and those run out.
+    static APP_ICONS: RefCell<Vec<(u32, &'static str, HICON)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The chosen icon at `size` pixels. Shared: do not destroy it.
+pub fn app_icon(size: u32) -> HICON {
+    let id = theme::icon().id;
+    APP_ICONS.with(|c| {
+        let mut c = c.borrow_mut();
+        if let Some((_, _, h)) = c.iter().find(|(s, i, _)| *s == size && *i == id) {
+            return *h;
+        }
+        let h = make_icon(size, None);
+        c.push((size, id, h));
+        h
+    })
+}
+
+/// Gives a window the chosen icon, for its title bar, the taskbar and Alt+Tab.
+pub fn set_window_icon(hwnd: HWND) {
+    unsafe {
+        let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd).max(96);
+        for (which, base) in [(ICON_SMALL, 16), (ICON_BIG, 32)] {
+            let h = app_icon(base * dpi / 96);
+            SendMessageW(hwnd, WM_SETICON, WPARAM(which as usize), LPARAM(h.0 as isize));
+        }
+    }
 }
 
 pub fn make_icon(size: u32, dot: Option<u32>) -> HICON {
-    let px = render_icon(size, dot);
+    let px = render_icon(theme::icon(), size, dot);
     unsafe {
         let bi = BITMAPV5HEADER {
             bV5Size: std::mem::size_of::<BITMAPV5HEADER>() as u32,
@@ -92,7 +120,7 @@ pub fn create() {
         RegisterClassExW(&wc);
         let hwnd = CreateWindowExW(WINDOW_EX_STYLE::default(), PCWSTR(cls.as_ptr()), PCWSTR(cls.as_ptr()), WS_OVERLAPPED, 0, 0, 0, 0, None, None, hinst, None).expect("tray window");
         TASKBAR_CREATED.with(|t| *t.borrow_mut() = RegisterWindowMessageW(PCWSTR(wide("TaskbarCreated").as_ptr())));
-        let tray = Tray { hwnd, icon: make_icon(icon_size(), Some(0xf59e0b)), tip: "Porchlight".into() };
+        let tray = Tray { hwnd, icon: make_icon(icon_size(), Some(0xf59e0b)), dot: 0xf59e0b, tip: "Porchlight".into() };
         tray.add();
         TRAY.with(|t| *t.borrow_mut() = Some(tray));
     }
@@ -123,6 +151,15 @@ impl Tray {
         d
     }
 
+    fn redraw(&mut self) {
+        let old = std::mem::replace(&mut self.icon, make_icon(icon_size(), Some(self.dot)));
+        unsafe {
+            let d = self.data();
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
+            let _ = DestroyIcon(old);
+        }
+    }
+
     fn add(&self) {
         unsafe {
             let d = self.data();
@@ -146,14 +183,18 @@ pub fn set_status(status: Status, tip: &str) {
                 Status::Connecting => 0xf59e0b,
                 Status::Error => 0xef4444,
             };
-            let old = t.icon;
-            t.icon = make_icon(icon_size(), Some(dot));
+            t.dot = dot;
             t.tip = tip.chars().take(120).collect();
-            unsafe {
-                let d = t.data();
-                let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
-                let _ = DestroyIcon(old);
-            }
+            t.redraw();
+        }
+    });
+}
+
+/// Draws the tray icon again after another icon was picked.
+pub fn icon_changed() {
+    TRAY.with(|t| {
+        if let Some(t) = t.borrow_mut().as_mut() {
+            t.redraw();
         }
     });
 }
@@ -167,7 +208,7 @@ pub fn notify(title: &str, body: &str) {
             copy_into(&mut d.szInfoTitle, title);
             copy_into(&mut d.szInfo, body);
             d.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
-            d.hBalloonIcon = make_icon(32, None);
+            d.hBalloonIcon = app_icon(32);
             unsafe {
                 let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
             }
@@ -238,23 +279,24 @@ fn build(menu: HMENU, items: &[MenuItem]) {
 
 /// Shows a menu at the cursor; the chosen id comes back as Cmd::Menu.
 pub fn show_menu(items: Vec<MenuItem>) {
-    let h = hwnd();
+    if let Some(id) = choose(hwnd(), items) {
+        push(Cmd::Menu(id));
+    }
+}
+
+/// Shows a menu at the cursor, owned by `h` (which stays the active window). The chosen id.
+pub fn choose(h: HWND, items: Vec<MenuItem>) -> Option<u32> {
     unsafe {
         let menu = CreatePopupMenu().unwrap();
         build(menu, &items);
+        theme::menu_theme();
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
-        if let Some((x, y, ms)) = SCRIPTED_MENU.with(|s| s.borrow_mut().take()) {
-            pt = POINT { x, y };
-            SetTimer(h, 77, ms, Some(end_menu_timer));
-        }
         let _ = SetForegroundWindow(h);
         let id = TrackPopupMenuEx(menu, (TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN).0, pt.x, pt.y, h, None);
         let _ = PostMessageW(h, WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
-        if id.0 != 0 {
-            push(Cmd::Menu(id.0 as u32));
-        }
+        (id.0 != 0).then_some(id.0 as u32)
     }
 }
 
@@ -291,6 +333,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             push(Cmd::Hotkey(wp.0 as i32));
             LRESULT(0)
         }
+        WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED | WM_THEMECHANGED => {
+            push(Cmd::ThemeChanged);
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
         WM_POWERBROADCAST => {
             if wp.0 as u32 == PBT_APMRESUMEAUTOMATIC {
                 push(Cmd::Resumed);
@@ -299,16 +345,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
-}
-
-thread_local! {
-    /// Test scripts: show the menu at this point and close it after this many ms.
-    pub static SCRIPTED_MENU: RefCell<Option<(i32, i32, u32)>> = const { RefCell::new(None) };
-}
-
-unsafe extern "system" fn end_menu_timer(h: HWND, _: u32, id: usize, _: u32) {
-    let _ = KillTimer(h, id);
-    let _ = EndMenu();
 }
 
 /// Where the tray icon is on screen, when Windows says (it may be in the overflow area).

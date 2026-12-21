@@ -132,7 +132,7 @@ pub fn register() {
                 hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
                 hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
                 lpszClassName: PCWSTR(cls.as_ptr()),
-                hIcon: crate::app::tray::app_icon(),
+                hIcon: crate::app::tray::app_icon(32),
                 ..Default::default()
             };
             RegisterClassExW(&wc);
@@ -265,6 +265,9 @@ impl View {
             if let Some(z) = self.surface.as_ref().map(|s| s.zoom).filter(|z| z.is_zoomed()) {
                 chips.push((format!("{:.1}\u{00D7}", z.z), WHITE, 0.25, WHITE));
             }
+            let ch = overlay::chrome();
+            // over the dark shade behind the controls the name is white; on its own pill it follows the theme
+            let name_c = if controls { WHITE } else { ch.fg };
             let name_font = Font::text(16.0 * s, 600);
             let chip_px = 12.0 * s;
             let cy = pad + bs / 2;
@@ -277,7 +280,7 @@ impl View {
             let max_w = right_limit - x0;
             if !controls {
                 total = total.min(max_w);
-                sc.fill(rect(pad, pad + sc.px(3.0), x0 + total + sc.px(10.0), pad + bs - sc.px(3.0)), bs, BLACK, 0.5);
+                sc.fill(rect(pad, pad + sc.px(3.0), x0 + total + sc.px(10.0), pad + bs - sc.px(3.0)), bs, ch.bg.0, 0.8);
             }
             let mut x = x0;
             if dot {
@@ -287,7 +290,7 @@ impl View {
                 x += dot_w;
             }
             let room_for_name = (right_limit - x).max(0);
-            sc.text(rect(x, pad, x + name_w.min(room_for_name), pad + bs), &self.camera_name, name_font, WHITE, 1.0, Align::Left, controls);
+            sc.text(rect(x, pad, x + name_w.min(room_for_name), pad + bs), &self.camera_name, name_font, name_c, 1.0, Align::Left, controls);
             x += name_w.min(room_for_name) + sc.px(12.0);
             for (c, cw) in chips.iter().zip(chip_ws) {
                 if x + cw > right_limit {
@@ -306,17 +309,18 @@ impl View {
                 let pw = sc.px(150.0).min((w - 2 * pad - gap) / 2);
                 let y = h - pad - ph;
                 let x = w / 2 - pw - gap / 2;
-                sc.pill_button(Btn::Answer, rect(x, y, x + pw, y + ph), glyph::PHONE, "Answer", GREEN, self.st(Btn::Answer));
-                sc.pill_button(Btn::Ignore, rect(x + pw + gap, y, x + 2 * pw + gap, y + ph), glyph::HANG_UP, "Decline", RED, self.st(Btn::Ignore));
+                sc.pill_button(Btn::Answer, rect(x, y, x + pw, y + ph), glyph::PHONE, "Answer", Some((GREEN, WHITE)), self.st(Btn::Answer));
+                sc.pill_button(Btn::Ignore, rect(x + pw + gap, y, x + 2 * pw + gap, y + ph), glyph::HANG_UP, "Decline", Some((RED, WHITE)), self.st(Btn::Ignore));
             }
             Some(CallState::InCall { mic_muted, push_to_talk, .. }) => {
                 let ph = sc.px(40.0);
                 let y = h - pad - ph;
-                let mut pills: Vec<(Btn, &str, &str, u32)> = vec![(Btn::MuteMic, if *mic_muted { glyph::MIC_OFF } else { glyph::MIC }, if *mic_muted { "Unmute" } else { "Mute" }, if *mic_muted { overlay::BLUE } else { BLACK })];
+                let ch = overlay::chrome();
+                let mut pills: Vec<(Btn, &str, &str, Option<(u32, u32)>)> = vec![(Btn::MuteMic, if *mic_muted { glyph::MIC_OFF } else { glyph::MIC }, if *mic_muted { "Unmute" } else { "Mute" }, if *mic_muted { Some((ch.accent, ch.on_accent)) } else { None })];
                 if *push_to_talk {
-                    pills.push((Btn::Talk, glyph::MIC, "Hold to talk", if self.st(Btn::Talk).on { GREEN } else { BLACK }));
+                    pills.push((Btn::Talk, glyph::MIC, "Hold to talk", if self.st(Btn::Talk).on { Some((GREEN, WHITE)) } else { None }));
                 }
-                pills.push((Btn::HangUp, glyph::HANG_UP, "Hang up", RED));
+                pills.push((Btn::HangUp, glyph::HANG_UP, "Hang up", Some((RED, WHITE))));
                 let meter_w = if w > sc.px(380.0) { sc.px(96.0) } else { 0 };
                 let n = pills.len() as i32;
                 let pw = sc.px(130.0).min((w - 2 * pad - meter_w - (n - 1) * gap) / n);
@@ -431,12 +435,13 @@ impl View {
         }
         match &self.toast {
             Some((t, until)) if *until > now => {
+                let ch = overlay::chrome();
                 let f = Font::text(13.5 * s, 600);
                 let tw = overlay::measure(t, f) + sc.px(28.0);
                 let th = sc.px(32.0);
                 let y = if controls { by - gap - th } else { h - bar_h - pad - th };
-                sc.fill(rect(w / 2 - tw / 2, y, w / 2 + tw / 2, y + th), th, BLACK, 0.72);
-                sc.text(rect(w / 2 - tw / 2, y, w / 2 + tw / 2, y + th), t, f, WHITE, 1.0, Align::Center, false);
+                sc.fill(rect(w / 2 - tw / 2, y, w / 2 + tw / 2, y + th), th, ch.bg.0, 0.9);
+                sc.text(rect(w / 2 - tw / 2, y, w / 2 + tw / 2, y + th), t, f, ch.fg, 1.0, Align::Center, false);
             }
             Some(_) => self.toast = None,
             None => {}
@@ -701,6 +706,7 @@ pub fn create(view: View, r: Rect, topmost: bool) -> ViewRc {
         let ptr = Rc::into_raw(rc.clone()) as *const std::ffi::c_void;
         let hwnd = CreateWindowExW(ex, PCWSTR(cls.as_ptr()), PCWSTR(title.as_ptr()), style, r.x, r.y, r.w, r.h, None, None, hinst, Some(ptr)).expect("create camera window");
         set_corners(hwnd, true);
+        crate::app::tray::set_window_icon(hwnd);
         let surface = Surface::new(hwnd, hwnd, 0, muted, &name, if portrait { 0.75 } else { 16.0 / 9.0 });
         {
             let mut v = rc.borrow_mut();

@@ -1,6 +1,6 @@
 [package]
 name = "porchlight"
-version = "1.1.1"
+version = "1.2.0-m1"
 edition = "2021"
 description = "Windows tray app that pops up UniFi Protect cameras on alerts"
 license = "MIT"
@@ -38,8 +38,10 @@ x509-parser = "0.16"
 webpki-roots = "0.26"
 libloading = "0.8"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+raw-window-handle = "0.6"
 zip = { version = "2", default-features = false, features = ["deflate"] }
-slint = { version = "1.8", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility"] }
+# pinned: ui.rs sets the widget accent colour through an unstable part of Slint
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "raw-window-handle-06"] }
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
@@ -75,7 +77,7 @@ windows = { version = "0.58", features = [
 ] }
 
 [build-dependencies]
-slint-build = "1.8"
+slint-build = "=1.19.1"
 embed-resource = "2"
 flate2 = "1"
 
