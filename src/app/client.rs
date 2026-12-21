@@ -297,6 +297,20 @@ impl Session {
         tokio::time::timeout(Duration::from_secs(40), send).await.map_err(|_| anyhow!("the console took too long"))?.map_err(|_| anyhow!("the console did not answer"))
     }
 
+    /// The console's events, newest first. (Private API; signed-in accounts only.)
+    pub async fn events(&self, (from, to): (i64, i64), offset: u32, limit: u32, kinds: &[&str]) -> Result<reqwest::Response> {
+        let mut path = format!("/proxy/protect/api/events?start={from}&end={to}&limit={limit}&offset={offset}&orderDirection=DESC&withoutDescriptions=true");
+        for k in kinds {
+            path += &format!("&types={k}");
+        }
+        self.req(reqwest::Method::GET, &path).timeout(Duration::from_secs(40)).send().await.map_err(|_| anyhow!("the console did not answer"))
+    }
+
+    pub async fn event_picture(&self, id: &str) -> Result<reqwest::Response> {
+        let path = format!("/proxy/protect/api/events/{id}/thumbnail");
+        self.req(reqwest::Method::GET, &path).timeout(Duration::from_secs(20)).send().await.map_err(|_| anyhow!("the console did not answer"))
+    }
+
     /// Link to open the camera in the Protect web app.
     pub fn web_url(&self, camera: &str) -> String {
         format!("{}/protect/devices/{}", self.base(), camera)

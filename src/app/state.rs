@@ -119,6 +119,10 @@ pub struct App {
     pub check_recordings: bool,
     /// The hint about recordings was shown.
     clip_hinted: bool,
+    /// Past detections from the console, for the history.
+    pub past: crate::app::past::Past,
+    /// The console's event behind each line of the history window (None: Porchlight's own line).
+    pub row_ids: std::cell::RefCell<Vec<Option<String>>>,
     pub args: Args,
     started: u64,
     after_update_signalled: bool,
@@ -169,6 +173,8 @@ impl App {
             rec_status: String::new(),
             check_recordings: false,
             clip_hinted: false,
+            past: Default::default(),
+            row_ids: Default::default(),
             settings,
             settings_path,
             rt,
@@ -355,8 +361,10 @@ impl App {
                 };
                 self.refresh_settings_status();
             }
+            Cmd::Past { run, result } => self.on_past(run, result),
+            Cmd::PastPicture { run, id, jpeg } => self.on_past_picture(run, id, jpeg),
             Cmd::Clip(n) => {
-                let e = self.history.iter().nth(n).map(|e| (e.camera_id.clone(), e.when_ms));
+                let e = self.history_lines().get(n).map(|e| (e.camera().to_string(), e.when()));
                 if let Some((c, w)) = e {
                     self.open_entry(&c, w);
                 }
@@ -414,6 +422,7 @@ impl App {
                     if std::mem::take(&mut self.check_recordings) && self.recordings.is_set() {
                         self.recordings.check(&self.client);
                     }
+                    self.freshen_past();
                     self.ask_missing_video();
                     if flyout::is_open() {
                         self.fetch_fly_thumbs();
@@ -760,7 +769,7 @@ impl App {
     /// A line of the alert history was clicked: plays its recording, or shows the camera live
     /// when there is no account for recordings.
     pub fn open_entry(&mut self, camera: &str, when_ms: i64) {
-        let Some(e) = self.history.iter().find(|e| e.camera_id == camera && e.when_ms == when_ms).cloned() else { return };
+        let Some(end_ms) = self.history_lines().iter().find(|e| e.camera() == camera && e.when() == when_ms).map(|e| e.end()) else { return };
         if self.demo.is_some() || !self.can_play_recordings() {
             self.open_live(camera);
             if self.demo.is_none() && !std::mem::replace(&mut self.clip_hinted, true) {
@@ -768,7 +777,7 @@ impl App {
             }
             return;
         }
-        let Some((from, to)) = clip_range(e.when_ms, e.end_ms, now_ms()) else {
+        let Some((from, to)) = clip_range(when_ms, end_ms, now_ms()) else {
             // it only just began
             self.open_live(camera);
             return;
@@ -780,7 +789,7 @@ impl App {
             self.close_view(id);
         }
         let data = std::sync::Arc::new(ClipData::default());
-        let clip = camview::Clip { data: data.clone(), from, to, label: clip_label(e.when_ms) };
+        let clip = camview::Clip { data: data.clone(), from, to, label: clip_label(when_ms) };
         let (id, _) = self.open_window_for(camera, true, true, StreamQuality::Medium, Some(clip));
         if let Some((r, portrait)) = place {
             if self.with_view(id, |v| v.portrait) == Some(portrait) {
@@ -1661,6 +1670,8 @@ impl App {
     pub fn clear_history(&mut self) {
         let dir = thumbs_dir();
         let pics = self.history.clear();
+        self.settings.history_cleared_ms = now_ms();
+        self.save();
         if self.demo.is_none() {
             for p in pics.iter().map(std::path::Path::new).filter(|p| p.parent() == Some(dir.as_path())) {
                 let _ = std::fs::remove_file(p);

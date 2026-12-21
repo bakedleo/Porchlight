@@ -46,6 +46,9 @@ pub enum UiAct {
     HistoryOpen(String, i64),
     HistoryClear,
     HistoryFilter,
+    HistoryMore,
+    /// The part of the list on screen.
+    HistoryScrolled(f32, f32),
     BrowseSnapshots,
     OpenSnapshots,
     SaveGeneral,
@@ -451,6 +454,8 @@ impl App {
                     w.on_open_entry(|id, when| q(UiAct::HistoryOpen(id.to_string(), when.parse().unwrap_or(0))));
                     w.on_filter_changed(|| q(UiAct::HistoryFilter));
                     w.on_clear(|| q(UiAct::HistoryClear));
+                    w.on_more(|| q(UiAct::HistoryMore));
+                    w.on_scrolled(|a, b| q(UiAct::HistoryScrolled(a, b)));
                     self.history_win = Some(w);
                 }
                 Err(e) => {
@@ -468,6 +473,7 @@ impl App {
         self.restyle_windows();
         let w = self.history_win.as_ref().unwrap();
         bring_to_front(w.window());
+        self.freshen_past();
     }
 
     pub fn refresh_history(&self) {
@@ -507,11 +513,18 @@ impl App {
         let today = chrono::Local::now().date_naive();
         let mut last_day = None;
         let mut rows: Vec<HistoryRow> = vec![];
-        for e in self.history.iter() {
-            if cam_id.as_ref().map(|c| c != &e.camera_id).unwrap_or(false) || !kind_ok(&e.types) {
+        let mut ids = vec![];
+        let lines = self.history_lines();
+        for line in &lines {
+            use crate::app::past::Line;
+            let (types, name, outcome) = match line {
+                Line::Own(e) => (&e.types, e.camera_name.clone(), e.outcome.as_str()),
+                Line::Console(e) => (&e.types, self.camera_name(&e.camera_id), "From the console"),
+            };
+            if cam_id.as_ref().map(|c| c != line.camera()).unwrap_or(false) || !kind_ok(types) {
                 continue;
             }
-            let when = chrono::Local.timestamp_millis_opt(e.when_ms).single();
+            let when = chrono::Local.timestamp_millis_opt(line.when()).single();
             let (day, time) = match when {
                 Some(t) => {
                     let d = t.date_naive();
@@ -528,23 +541,45 @@ impl App {
             };
             let first = last_day.as_ref() != Some(&day);
             last_day = Some(day.clone());
-            let img = e.thumbnail.as_ref().and_then(|p| self.history_picture(p));
+            let img = match line {
+                Line::Own(e) => e.thumbnail.as_ref().and_then(|p| self.history_picture(p)),
+                Line::Console(e) => self.past.picture(&e.id).cloned(),
+            };
+            ids.push(match line {
+                Line::Own(_) => None,
+                Line::Console(e) => Some(e.id.clone()),
+            });
             rows.push(HistoryRow {
                 time: s(&time),
                 day: s(&day),
                 first_of_day: first,
-                camera: s(&e.camera_name),
-                camera_id: s(&e.camera_id),
-                when: s(&e.when_ms.to_string()),
-                types: s(&if e.types.is_empty() { "Motion".to_string() } else { e.types.iter().map(|t| t.label()).collect::<Vec<_>>().join(", ") }),
-                outcome: s(&e.outcome),
+                camera: s(&name),
+                camera_id: s(line.camera()),
+                when: s(&line.when().to_string()),
+                types: s(&if types.is_empty() { "Motion".to_string() } else { types.iter().map(|t| t.label()).collect::<Vec<_>>().join(", ") }),
+                outcome: s(outcome),
                 has_thumb: img.is_some(),
                 thumb: img.unwrap_or_default(),
             });
         }
         w.set_recordings(self.can_play_recordings());
-        w.set_total(self.history.iter().count() as i32);
-        w.set_rows(ModelRc::new(VecModel::from(rows)));
+        w.set_total(lines.len() as i32);
+        *self.row_ids.borrow_mut() = ids;
+        let (text, button) = self.past_footer();
+        w.set_footer(s(&text));
+        w.set_footer_button(s(button));
+        let model = w.get_rows();
+        match model.as_any().downcast_ref::<VecModel<HistoryRow>>() {
+            Some(m) => update_rows(m, rows),
+            None => w.set_rows(ModelRc::new(VecModel::from(rows))),
+        }
+        // once the list has its new height: which lines need their picture
+        let w = w.as_weak();
+        slint::Timer::single_shot(std::time::Duration::from_millis(150), move || {
+            if let Some(w) = w.upgrade() {
+                w.invoke_tell_scroll();
+            }
+        });
     }
 
     pub fn on_ui(&mut self, a: UiAct) {
@@ -580,6 +615,7 @@ impl App {
                 self.recordings = crate::app::state::make_recordings(&self.settings);
                 self.check_recordings = self.settings.connection.auth == AuthMode::ApiKey;
                 self.rec_status.clear();
+                self.reset_past();
                 self.refresh_history();
                 if !self.args.demo {
                     self.client.reconfigure(conn_config(&self.settings));
@@ -810,6 +846,8 @@ impl App {
             }
             UiAct::HistoryOpen(id, when) => self.open_entry(&id, when),
             UiAct::HistoryFilter => self.refresh_history(),
+            UiAct::HistoryMore => self.more_past(),
+            UiAct::HistoryScrolled(a, b) => self.past_scrolled(a, b),
             UiAct::BrowseSnapshots => {
                 if let Some(p) = sys::folder_dialog("Save snapshots to") {
                     self.settings.snapshot_dir = p.display().to_string();
@@ -965,4 +1003,47 @@ fn bring_to_front(w: &slint::Window) {
 /// A folder path for display, with a zero-width break point after each backslash so it wraps.
 fn wrappable_path(p: String) -> String {
     p.replace('\\', "\\\u{200B}")
+}
+
+/// Changes only the lines that differ, so that the list stays where the user scrolled it.
+fn update_rows(m: &VecModel<HistoryRow>, new: Vec<HistoryRow>) {
+    let same = |a: &HistoryRow, b: &HistoryRow| a.when == b.when && a.camera_id == b.camera_id;
+    let old: Vec<HistoryRow> = m.iter().collect();
+    let head = old.iter().zip(&new).take_while(|(a, b)| same(a, b)).count();
+    let room = old.len().min(new.len()) - head;
+    let tail = old.iter().rev().zip(new.iter().rev()).take(room).take_while(|(a, b)| same(a, b)).count();
+    for _ in head..old.len() - tail {
+        m.remove(head);
+    }
+    let (n, added) = (new.len(), new.len() - tail);
+    for (i, row) in new.into_iter().enumerate() {
+        if i < head || i >= added {
+            if m.row_data(i).as_ref() != Some(&row) {
+                m.set_row_data(i, row);
+            }
+        } else if i == m.row_count() {
+            m.push(row);
+        } else {
+            m.insert(i, row);
+        }
+    }
+    debug_assert_eq!(m.row_count(), n);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_change_in_place() {
+        let row = |w: i32, t: &str| HistoryRow { when: s(&w.to_string()), types: s(t), ..Default::default() };
+        let rows = |v: &[i32]| v.iter().map(|w| row(*w, "x")).collect::<Vec<_>>();
+        let m = VecModel::from(rows(&[]));
+        for new in [&[5, 4, 3][..], &[5, 4, 3, 2, 1], &[6, 5, 4, 3, 2, 1], &[6, 5, 3, 1], &[], &[9], &[9, 8], &[7, 6], &[7, 7, 6], &[7, 6]] {
+            update_rows(&m, rows(new));
+            assert_eq!(m.iter().collect::<Vec<_>>(), rows(new));
+        }
+        update_rows(&m, vec![row(7, "new"), row(6, "x")]);
+        assert_eq!(m.row_data(0).unwrap().types, "new");
+    }
 }

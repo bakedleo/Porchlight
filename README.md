@@ -83,6 +83,12 @@ from, and it talks only to your console.
   or kind. Click one to play its recording (see *Recordings* below), or without a console
   account to watch that camera live. It is kept across restarts and updates (in
   `%LocalAppData%\Porchlight`); *Clear* deletes it and its pictures.
+- **Past detections from the console**: with the console account for recordings, the history
+  also lists what the console detected while Porchlight was not running, for the cameras and
+  alert types in your rules (an *ignore* rule leaves its detections out; schedules of other
+  rules do not matter). *Load older* goes further back. *Clear* hides the ones before it, and
+  *Show them* under the list brings them back; nothing is deleted on the console. If the
+  console does not answer, the history shows Porchlight's own alerts and says why.
 - **Recordings**: a clicked alert plays from 5 seconds before it to 5 seconds after it (at most
   two minutes), in a camera window with a time line. The clip is streamed into memory and
   plays as it arrives; nothing is written to disk.
@@ -143,7 +149,7 @@ from, and it talks only to your console.
    console account too. In UniFi OS add an admin with *local access only* (no two-step
    verification) and the *view-only* role for Protect. Enter its name and password under
    *Settings → Connection → Recordings* and press *Save and connect*. Porchlight uses it for
-   recordings only. They come from the interface Protect's own web page uses, which is not
+   recordings and past detections only. They come from the interface Protect's own web page uses, which is not
    documented, so a Protect update can break them; alerts and live video would go on.
 
 ### Watching from away (VPN)

@@ -189,6 +189,8 @@ pub struct Settings {
     pub camera_order: Vec<String>,
     /// Camera ids left out of the tray panel. Their alerts still work.
     pub hidden_cameras: Vec<String>,
+    /// The alert history was cleared then (ms): older detections from the console are left out.
+    pub history_cleared_ms: i64,
 }
 
 impl Default for Settings {
@@ -207,6 +209,7 @@ impl Default for Settings {
             appearance: Appearance::default(),
             camera_order: vec![],
             hidden_cameras: vec![],
+            history_cleared_ms: 0,
         }
     }
 }

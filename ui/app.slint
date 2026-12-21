@@ -1066,7 +1066,12 @@ export component HistoryWindow inherits Window {
     in-out property <int> kind-filter: 0;
     in property <int> total;
     in property <bool> recordings;
+    in property <string> footer;
+    in property <string> footer-button;
     callback open-entry(string, string);
+    callback more();
+    callback scrolled(float, float);
+    public function tell-scroll() { list.tell(); }
     callback filter-changed();
     callback clear();
 
@@ -1097,7 +1102,12 @@ export component HistoryWindow inherits Window {
                 Text { text: root.total == 0 ? "No alerts yet. They appear here as they happen." : "No alerts match."; color: Look.text-dim; horizontal-alignment: center; }
             }
         }
-        ListView {
+        list := ListView {
+            property <length> shown-to: -self.content-y + self.visible-height;
+            function tell() { root.scrolled(-self.content-y / max(1px, self.content-height), self.shown-to / max(1px, self.content-height)); }
+            changed content-y => { self.tell(); }
+            changed content-height => { self.tell(); }
+            changed visible-height => { self.tell(); }
             for r[i] in root.rows: VerticalLayout {
                 padding-top: r.first-of-day ? 10px : 0px;
                 padding-bottom: 4px;
@@ -1138,6 +1148,11 @@ export component HistoryWindow inherits Window {
                     }
                 }
             }
+        }
+        if root.footer != "": HorizontalLayout {
+            spacing: 10px;
+            Text { text: root.footer; color: Look.text-dim; font-size: 12px; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; }
+            if root.footer-button != "": VerticalLayout { alignment: center; Button { text: root.footer-button; clicked => { root.more(); } } }
         }
     }
 }

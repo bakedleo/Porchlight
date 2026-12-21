@@ -8,6 +8,8 @@ use anyhow::{anyhow, bail, Result};
 use futures_util::StreamExt;
 use porchlight::core::clip::{looks_like_mp4, ClipData};
 use std::sync::{Arc, Weak};
+use crate::app::past::PastPage;
+use porchlight::core::{past, protect, rules::Rule};
 use std::time::Duration;
 
 /// The console account for recordings, signed in when first needed. A clone shares the sign-in.
@@ -15,7 +17,8 @@ use std::time::Duration;
 pub struct Recordings {
     username: String,
     password: String,
-    session: Arc<tokio::sync::Mutex<Option<Session>>>,
+    /// Counted, to tell a newer sign-in from the one that ran out.
+    session: Arc<tokio::sync::Mutex<(u64, Option<Session>)>>,
 }
 
 impl Recordings {
@@ -27,28 +30,122 @@ impl Recordings {
         !self.username.is_empty() && !self.password.is_empty()
     }
 
-    /// A signed-in session on the console Porchlight is connected to. `fresh`: not the kept one.
-    async fn sign_in(&self, main: &Session, fresh: bool) -> Result<Session> {
+    /// A signed-in session on the console Porchlight is connected to, and its number. `stale`: the
+    /// number of one that ran out.
+    async fn sign_in(&self, main: &Session, stale: Option<u64>) -> Result<(u64, Session)> {
         if !main.is_public() {
-            return Ok(main.clone());
+            return Ok((0, main.clone()));
         }
         let mut kept = self.session.lock().await;
-        if let Some(s) = kept.as_ref().filter(|s| !fresh && s.host == main.host) {
-            return Ok(s.clone());
+        let n = kept.0;
+        if let Some(s) = kept.1.as_ref().filter(|s| stale != Some(n) && s.host == main.host) {
+            return Ok((n, s.clone()));
         }
-        *kept = None;
+        *kept = (n + 1, None);
         let s = main.sign_in(&self.username, &self.password).await?;
-        *kept = Some(s.clone());
-        Ok(s)
+        kept.1 = Some(s.clone());
+        Ok((n + 1, s))
+    }
+
+    /// Asks with the kept sign-in, and once more with a new one when it ran out.
+    async fn ask<F, Fut>(&self, main: &Session, f: F) -> Result<reqwest::Response>
+    where
+        F: Fn(Session) -> Fut,
+        Fut: std::future::Future<Output = Result<reqwest::Response>>,
+    {
+        let (n, s) = self.sign_in(main, None).await?;
+        let r = f(s).await?;
+        if r.status().as_u16() == 401 && main.is_public() {
+            return f(self.sign_in(main, Some(n)).await?.1).await;
+        }
+        Ok(r)
+    }
+
+    /// Lists past detections the rules are about, from `offset` on: about a hundred at a time.
+    pub fn past(&self, client: &Client, run: u64, span: (i64, i64), offset: u32, kinds: Vec<&'static str>, rules: Vec<Rule>) {
+        let me = self.clone();
+        client.with_session(
+            move |main| async move { me.list(main, span, offset, kinds, rules).await },
+            move |r| {
+                if let Err(e) = &r {
+                    log::warn!("past detections: {e:#}");
+                }
+                post(Cmd::Past { run, result: r.map_err(|e| format!("{e:#}")) });
+            },
+        );
+    }
+
+    async fn list(&self, main: Session, span: (i64, i64), mut offset: u32, kinds: Vec<&'static str>, rules: Vec<Rule>) -> Result<PastPage> {
+        use chrono::{Datelike, TimeZone, Timelike};
+        const PAGE: u32 = 100;
+        let mut page = PastPage { events: vec![], offset, more: true, oldest: None };
+        let mut seen = std::collections::HashSet::new();
+        let mut looked_at = 0;
+        for _ in 0..10 {
+            let kinds = &kinds;
+            let r = self.ask(&main, |s| async move { s.events(span, offset, PAGE, kinds).await }).await?;
+            match r.status().as_u16() {
+                200 => {}
+                401 | 403 => bail!("the console account may not see them"),
+                s => bail!("the console answered HTTP {s}"),
+            }
+            let body = r.bytes().await.map_err(|_| anyhow!("the connection broke off"))?;
+            let got = protect::private_events(&body).map_err(|_| anyhow!("the console's answer was not understood"))?;
+            let n = got.len();
+            looked_at += n;
+            offset += n as u32;
+            let mut news = false;
+            for e in got {
+                if !seen.insert(e.id.clone()) {
+                    continue;
+                }
+                news = true;
+                let Some(t) = e.start_ms.and_then(|t| chrono::Local.timestamp_millis_opt(t).single()) else { continue };
+                page.oldest = Some(page.oldest.unwrap_or(i64::MAX).min(t.timestamp_millis()));
+                page.events.extend(past::wanted(&rules, e, t.weekday().num_days_from_monday() as u8, (t.hour() * 60 + t.minute()) as u16));
+            }
+            // (no news: it sent the same page again)
+            page.more = n >= PAGE as usize && news;
+            if !page.more || page.events.len() >= PAGE as usize {
+                break;
+            }
+        }
+        page.offset = offset;
+        log::info!("past detections: {} of {looked_at}, older ones: {}", page.events.len(), page.more);
+        Ok(page)
+    }
+
+    /// The console's picture of a detection, made small. There may be none.
+    pub fn picture(&self, client: &Client, run: u64, id: String, width: u32) {
+        let (me, id2) = (self.clone(), id.clone());
+        client.with_session(
+            move |main| async move {
+                if !id2.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                    bail!("odd id");
+                }
+                let id = &id2;
+                let r = me.ask(&main, |s| async move { s.event_picture(id).await }).await?;
+                if !r.status().is_success() {
+                    bail!("HTTP {}", r.status());
+                }
+                let bytes = r.bytes().await?;
+                porchlight::core::thumbs::shrink(&bytes, width).ok_or_else(|| anyhow!("not a picture"))
+            },
+            move |r| post(Cmd::PastPicture { run, id, jpeg: r.ok() }),
+        );
     }
 
     /// Tries the account, for Settings.
     pub fn check(&self, client: &Client) {
         let me = self.clone();
         client.with_session(
-            |main| async move { me.sign_in(&main, true).await?.check_access().await },
+            |main| async move { me.check_now(&main).await },
             |r| post(Cmd::RecordingsChecked(r.map_err(|e| format!("{e:#}")))),
         );
+    }
+
+    async fn check_now(&self, main: &Session) -> Result<()> {
+        self.sign_in(main, None).await?.1.check_access().await
     }
 
     /// Fetches a clip into `data`. ClipReady when it can start playing, ClipFailed when it (or the
@@ -74,11 +171,7 @@ impl Recordings {
 
     async fn run(&self, main: Session, view: u64, camera: &str, from: i64, to: i64, data: Weak<ClipData>) -> Result<()> {
         let started = std::time::Instant::now();
-        let mut r = self.sign_in(&main, false).await?.recording(camera, from, to).await?;
-        if r.status().as_u16() == 401 && main.is_public() {
-            // the sign-in ran out
-            r = self.sign_in(&main, true).await?.recording(camera, from, to).await?;
-        }
+        let r = self.ask(&main, |s| async move { s.recording(camera, from, to).await }).await?;
         match r.status().as_u16() {
             200 => {}
             401 | 403 => bail!("the console account may not play recordings"),

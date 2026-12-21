@@ -52,6 +52,13 @@ fn event_fields(item: &Value, camera_keys: &[&str]) -> Option<ProtectEvent> {
     })
 }
 
+/// The private API's list of events. What cannot be read is left out.
+pub fn private_events(json: &[u8]) -> Result<Vec<ProtectEvent>> {
+    let v: Value = serde_json::from_slice(json)?;
+    let arr = v.as_array().ok_or_else(|| anyhow!("events: not a list"))?;
+    Ok(arr.iter().filter_map(|e| event_fields(e, &["camera", "cameraId"])).collect())
+}
+
 /// `GET /v1/cameras` of the Integration API.
 pub fn public_cameras(json: &str) -> Result<Vec<Camera>> {
     let v: Value = serde_json::from_str(json)?;
@@ -320,6 +327,16 @@ pub fn build_private_packet(action: &Value, data: &Value, deflate: bool) -> Vec<
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn events_list() {
+        let j = br#"[{"id":"a","type":"smartDetectZone","start":5,"end":9,"camera":"c1","smartDetectTypes":["person"]},{"no":"id"},{"id":"b","type":"ring","start":7,"end":null,"camera":"c2","smartDetectTypes":[]}]"#;
+        let e = private_events(j).unwrap();
+        assert_eq!(e.len(), 2);
+        assert_eq!((e[0].camera_id.as_deref(), e[0].end_ms, &e[0].types[..]), (Some("c1"), Some(9), &[AlertType::Person][..]));
+        assert!(e[1].is_ring() && e[1].end_ms.is_none());
+        assert!(private_events(br#"{"error":"no"}"#).is_err());
+    }
 
     #[test]
     fn public_event_lifecycle() {

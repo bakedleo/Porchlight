@@ -47,6 +47,9 @@ pub enum Cmd {
     ClipSaved { view: u64, result: Option<Result<String, String>> },
     /// The account for recordings was tried.
     RecordingsChecked(Result<(), String>),
+    /// Past detections from the console.
+    Past { run: u64, result: Result<crate::app::past::PastPage, String> },
+    PastPicture { run: u64, id: String, jpeg: Option<Vec<u8>> },
     /// Test hook: opens this line of the alert history.
     Clip(usize),
     MicLevel { level: f32 },
