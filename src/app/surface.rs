@@ -47,6 +47,8 @@ pub struct Surface {
     pub retry_at: Option<u64>,
     pub waiting_since: Option<u64>,
     pub playing: bool,
+    /// Failed tries in a row to play `url`.
+    pub failed: u32,
     pub muted: bool,
     pub zoom: Zoom,
     /// Width / height of the picture (a guess until the stream says).
@@ -103,6 +105,7 @@ impl Surface {
             retry_at: None,
             waiting_since: None,
             playing: false,
+            failed: 0,
             muted,
             zoom: Zoom::default(),
             aspect,
@@ -179,6 +182,7 @@ impl Surface {
                         log::info!("{}: picture", self.name);
                     }
                     self.playing = true;
+                    self.failed = 0;
                     self.notice = None;
                     if let Some(a) = self.player.as_ref().and_then(|p| p.get("video-params/aspect")).and_then(|a| a.parse::<f64>().ok()) {
                         if a > 0.1 && (a - self.aspect).abs() > 0.001 {
@@ -195,6 +199,7 @@ impl Surface {
                             log::info!("{}: video stopped ({why}), retrying", self.name);
                             self.notice = Some(format!("Video lost ({why}). Retrying..."));
                             self.playing = false;
+                            self.failed += 1;
                             self.retry_at = Some(mono_ms() + 3000);
                             self.waiting_since = None;
                             changed = true;
@@ -223,6 +228,7 @@ impl Surface {
             if now >= since + WATCHDOG_MS {
                 log::info!("{}: no picture after {} s, reloading", self.name, WATCHDOG_MS / 1000);
                 self.notice = Some(NO_PICTURE.into());
+                self.failed += 1;
                 changed = true;
                 if let Some(p) = &self.player {
                     crate::app::mpv::load_stream(p, &url);

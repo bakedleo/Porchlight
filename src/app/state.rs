@@ -11,9 +11,9 @@ use crate::app::theme;
 use crate::app::tray::{self, MenuItem, Status};
 use crate::app::ui_queue::{post, Cmd, StackInfo, STACK, WIN_RECTS, WORK_AREAS};
 use crate::app::updater::{self, UpdateMsg};
-use porchlight::core::events::{AlertChange, EventEngine};
+use porchlight::core::events::{AlertChange, AlertRuns, EventEngine, Left};
 use porchlight::core::lifecycle::{PopupLife, Tick};
-use porchlight::core::misc::{parse_hotkey, History, HistoryEntry};
+use porchlight::core::misc::{parse_hotkey, History, HistoryEntry, MISSED, RINGING};
 use porchlight::core::model::{AlertType, Camera, ProtectEvent};
 use porchlight::core::placement::{self, MoveOutcome, PopupSlot, Rect};
 use porchlight::core::rules::{match_rule, Action, Rule, StreamQuality};
@@ -21,6 +21,8 @@ use porchlight::core::settings::{Settings, UpdateChannel, UpdateMode};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
+
+const HISTORY_MAX: usize = 200;
 
 const M_CLOSE_WINDOWS: u32 = 2;
 const M_SNOOZE_15: u32 = 10;
@@ -88,9 +90,13 @@ pub struct App {
     pub cam_views: HashMap<String, u64>,
     /// Windows stacked from the corner, in order (windows dragged out are not in it).
     pub stack: Vec<u64>,
-    cooldown: HashMap<String, u64>,
+    /// What the running alert of each camera is for.
+    alerts: AlertRuns,
+    /// (camera, rule name) -> when the rule may alert for it again.
+    cooldown: HashMap<(String, String), u64>,
     pub snooze: Snooze,
     pub history: History,
+    next_history_save: u64,
     pub ring: Option<Ring>,
     pub talk: Option<(u64, Mic)>,
     pub mic_test: Option<Mic>,
@@ -159,9 +165,11 @@ impl App {
             seq: 0,
             cam_views: HashMap::new(),
             stack: vec![],
+            alerts: AlertRuns::default(),
             cooldown: HashMap::new(),
             snooze: Snooze::Off,
-            history: History::new(200),
+            history: if demo { History::new(HISTORY_MAX) } else { load_history() },
+            next_history_save: 0,
             ring: None,
             talk: None,
             mic_test: None,
@@ -258,7 +266,11 @@ impl App {
         match cmd {
             Cmd::Flyout(hit) => self.on_flyout(hit),
             Cmd::FlyThumb { camera, thumb } => {
-                self.fly_thumbs.insert(camera, (std::rc::Rc::new(thumb), mono_ms()));
+                self.fly_fetching.remove(&camera);
+                // none: the last one stays, and the next time the panel opens asks again
+                if let Some(thumb) = thumb {
+                    self.fly_thumbs.insert(camera, (std::rc::Rc::new(thumb), mono_ms()));
+                }
             }
             Cmd::Client(m) => self.on_client(m),
             Cmd::Button { view, btn } => self.on_button(view, btn),
@@ -313,8 +325,9 @@ impl App {
             }
             Cmd::FillHistory(n) => self.fill_history(n),
             Cmd::Thumbnail { camera, when_ms, path } => {
-                let _ = (camera, when_ms, path.clone());
-                self.set_thumbnail(when_ms, path);
+                if self.history.set_thumbnail(&camera, when_ms, &path) {
+                    self.refresh_history();
+                }
             }
             Cmd::StreamUrl { view, url } => self.on_stream_url(view, url),
             Cmd::Talkback { view, result } => self.on_talkback(view, result),
@@ -362,8 +375,15 @@ impl App {
                     _ => format!("{tip} - alerts snoozed"),
                 };
                 tray::set_status(st, &tip);
+                let connected = matches!(s, ConnStatus::Connected { .. });
                 self.status = s;
                 self.refresh_settings_status();
+                if connected {
+                    self.ask_missing_video();
+                    if flyout::is_open() {
+                        self.fetch_fly_thumbs();
+                    }
+                }
             }
             ToUi::Cameras(c) => {
                 self.cameras = c;
@@ -416,23 +436,34 @@ impl App {
 
     fn on_change(&mut self, ch: AlertChange) {
         match ch {
-            AlertChange::Started { camera, types } => self.on_alert(&camera, &types, true),
-            AlertChange::Updated { camera, types } => self.on_alert(&camera, &types, false),
-            AlertChange::Ended { camera } => {
-                if let Some(&id) = self.cam_views.get(&camera) {
-                    let now = mono_ms();
-                    self.with_view(id, |v| {
-                        if v.call.is_none() {
-                            if let Some(l) = &mut v.life {
-                                l.event_ended(now);
-                            }
-                        }
-                        v.invalidate();
-                    });
+            AlertChange::Started { camera, types } | AlertChange::Updated { camera, types } => self.on_alert(&camera, &types, false),
+            AlertChange::Narrowed { camera, types } => {
+                if self.alerts.narrow(&camera, &types) == Left::Over {
+                    self.alert_over(&camera);
+                    // what is still there may be an alert of another rule, hidden until now by this one
+                    self.on_alert(&camera, &types, false);
                 }
+            }
+            AlertChange::Ended { camera } => {
+                self.alerts.narrow(&camera, &BTreeSet::new());
+                self.alert_over(&camera);
             }
             AlertChange::Ring { camera } => self.on_ring(&camera),
         }
+    }
+
+    /// What the camera's alert was for is gone: its window starts the countdown.
+    fn alert_over(&mut self, camera: &str) {
+        let Some(&id) = self.cam_views.get(camera) else { return };
+        let now = mono_ms();
+        self.with_view(id, |v| {
+            if v.call.is_none() {
+                if let Some(l) = &mut v.life {
+                    l.event_ended(now);
+                }
+            }
+            v.invalidate();
+        });
     }
 
     /// Up/Down in a camera window: 10% steps, remembered per camera. Turning it up unmutes.
@@ -440,7 +471,7 @@ impl App {
     fn notify_camera(&mut self, camera: &str, title: &str, body: &str) {
         self.last_toast_camera = Some(camera.to_string());
         let (cam, title, body) = (camera.to_string(), title.to_string(), body.to_string());
-        let dir = sys::data_dir().join("thumbs");
+        let dir = thumbs_dir();
         let _ = std::fs::create_dir_all(&dir);
         if self.demo.is_some() {
             let i = self.sorted_cameras().iter().position(|c| c.id == cam).unwrap_or(0);
@@ -509,7 +540,8 @@ impl App {
         }
     }
 
-    fn on_alert(&mut self, camera: &str, types: &BTreeSet<AlertType>, started: bool) {
+    /// `types` are there on `camera` now. A ring is an alert of its own (`ring`), beside a running one.
+    fn on_alert(&mut self, camera: &str, types: &BTreeSet<AlertType>, ring: bool) {
         let (wd, min) = local_week_minute();
         let Some((_, rule)) = match_rule(&self.settings.rules, camera, types, wd, min) else { return };
         let rule = rule.clone();
@@ -521,39 +553,35 @@ impl App {
         // the camera's window is open (permanent or from an earlier alert): mark it, no new window
         if let Some(&id) = self.cam_views.get(camera) {
             self.mark_alert(id, &rule, &shown, now);
-            if started {
-                self.add_history(camera, &shown, "Shown in its window");
-            } else {
-                self.history.add_types(camera, &shown);
-                self.refresh_history();
-            }
+            self.log_alert(camera, &shown, ring, "Shown in its window");
             return;
         }
         let name = self.camera_name(camera);
         if self.snoozed() {
-            if started {
-                self.add_history(camera, &shown, "Snoozed");
-            }
+            self.log_alert(camera, &shown, ring, "Snoozed");
             return;
         }
         if self.settings.quiet.active(local_week_minute().0, local_week_minute().1) {
-            if started {
-                self.add_history(camera, &shown, "Quiet hours");
-            }
+            self.log_alert(camera, &shown, ring, "Quiet hours");
             return;
         }
-        if self.cooldown.get(camera).map(|&t| now < t).unwrap_or(false) {
+        let key = (camera.to_string(), rule.name.clone());
+        if self.cooldown.get(&key).map(|&t| now < t).unwrap_or(false) {
             return;
         }
         match rule.action {
             Action::Toast => {
                 let what = shown.iter().map(|t| t.label()).collect::<Vec<_>>().join(", ");
                 self.notify_camera(camera, &name, &what);
-                if started {
-                    self.add_history(camera, &shown, "Notification");
+                self.log_alert(camera, &shown, ring, "Notification");
+                if rule.cooldown_s > 0 {
+                    self.cooldown.insert(key, now + rule.cooldown_s as u64 * 1000);
                 }
             }
             Action::Popup | Action::Call => {
+                if !ring {
+                    self.alerts.raise(camera, &shown);
+                }
                 if self.open_alert(camera, &rule, &shown).is_some() {
                     self.add_history(camera, &shown, "Window");
                     self.play_chime(&rule);
@@ -562,6 +590,16 @@ impl App {
                 }
             }
             Action::Ignore => {}
+        }
+    }
+
+    /// A new alert gets a line in the history; what joins a running one is added to its line.
+    fn log_alert(&mut self, camera: &str, shown: &[AlertType], ring: bool, outcome: &str) {
+        if ring || self.alerts.raise(camera, shown) {
+            self.add_history(camera, shown, outcome);
+        } else {
+            self.history.add_types(camera, shown);
+            self.refresh_history();
         }
     }
 
@@ -716,7 +754,9 @@ impl App {
 
     /// Opens an alert (or call) window. None if five busy alert windows leave no room.
     fn open_alert(&mut self, camera: &str, rule: &Rule, types: &[AlertType]) -> Option<u64> {
-        self.open_temp(camera, !rule.start_unmuted, rule.linger_s, rule.max_s, true, types)
+        let id = self.open_temp(camera, !rule.start_unmuted, rule.linger_s, rule.max_s, true, types)?;
+        self.with_view(id, |v| v.cooldown = Some((rule.name.clone(), rule.cooldown_s)));
+        Some(id)
     }
 
     fn open_temp(&mut self, camera: &str, muted: bool, linger_s: u32, max_s: u32, active: bool, types: &[AlertType]) -> Option<u64> {
@@ -766,7 +806,26 @@ impl App {
         }
     }
 
+    /// After connecting: asks again for the video of windows without a picture. They were opened
+    /// while the console was away, or their address is from before it went.
+    fn ask_missing_video(&mut self) {
+        let ids: Vec<u64> = self.views.keys().copied().collect();
+        for id in ids {
+            if self.with_view(id, |v| !v.playing()) == Some(true) {
+                self.ask_video_again(id);
+            }
+        }
+    }
+
+    /// Asks the console for a fresh video address for a window.
+    fn ask_video_again(&mut self, id: u64) {
+        let Some((camera, q)) = self.with_view(id, |v| (v.camera_id.clone(), v.quality)) else { return };
+        self.url_cache.retain(|(c, _), _| c != &camera);
+        self.request_stream(id, &camera, q);
+    }
+
     pub fn request_stream(&mut self, view: u64, camera: &str, quality: StreamQuality) {
+        self.with_view(view, |v| v.asked_at = mono_ms());
         if let Some(d) = &self.demo {
             let url = d.stream_url(camera, quality);
             let pick = StreamPick { quality, url, available: StreamQuality::ALL.to_vec(), camera: String::new(), asked: quality };
@@ -805,21 +864,29 @@ impl App {
                 self.url_cache.insert((p.camera.clone(), p.asked), p.clone());
             }
         }
+        let connected = self.demo.is_some() || self.client.current().is_some();
         self.with_view(view, |v| match url {
             Ok(p) => {
+                v.ask_again = None;
                 v.quality = p.quality;
                 v.qualities = p.available.clone();
                 v.play(&p.url);
             }
-            Err(e) => v.set_notice(Some(e)),
+            // asked again when the console is back
+            Err(_) if !connected => v.set_notice(Some("Waiting for the console...".into())),
+            Err(e) => {
+                let n = v.ask_again.map(|(_, n)| n).unwrap_or(0);
+                v.ask_again = Some((mono_ms() + (5000u64 << n.min(4)).min(60_000), n + 1));
+                v.set_notice(Some(e));
+            }
         });
     }
 
     pub fn close_view(&mut self, id: u64) {
         let Some(rc) = self.views.remove(&id) else { return };
-        let (camera, permanent) = {
+        let (camera, permanent, cooldown) = {
             let v = rc.borrow();
-            (v.camera_id.clone(), v.permanent)
+            (v.camera_id.clone(), v.permanent, v.cooldown.clone())
         };
         if self.cam_views.get(&camera) == Some(&id) {
             self.cam_views.remove(&camera);
@@ -831,15 +898,8 @@ impl App {
             self.talk = None;
         }
         if !permanent {
-            let cd = self
-                .settings
-                .rules
-                .iter()
-                .find(|r| r.enabled && r.covers_camera(&camera))
-                .map(|r| r.cooldown_s)
-                .unwrap_or(0);
-            if cd > 0 {
-                self.cooldown.insert(camera, mono_ms() + cd as u64 * 1000);
+            if let Some((rule, s)) = cooldown.filter(|c| c.1 > 0) {
+                self.cooldown.insert((camera, rule), mono_ms() + s as u64 * 1000);
             }
         }
         camview::destroy(&rc);
@@ -1214,7 +1274,7 @@ impl App {
             .map_err(|e| log::warn!("ring sound: {e:#}"))
             .ok();
         self.ring = Some(Ring { view: id, camera: camera.to_string(), sound, until: now + db.ring_timeout_s.max(5) as u64 * 1000 });
-        self.add_history(camera, &[AlertType::DoorbellRing], "Ringing");
+        self.add_history(camera, &[AlertType::DoorbellRing], RINGING);
         if self.settings.doorbell.bring_to_front {
             self.with_view(id, |v| unsafe {
                 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -1324,7 +1384,6 @@ impl App {
     fn add_history(&mut self, camera: &str, types: &[AlertType], outcome: &str) {
         let when_ms = now_ms();
         self.history.push(HistoryEntry {
-            when: chrono::Local::now().format("%a %H:%M:%S").to_string(),
             when_ms,
             camera_id: camera.to_string(),
             camera_name: self.camera_name(camera),
@@ -1337,7 +1396,7 @@ impl App {
             return;
         }
         let cam = camera.to_string();
-        let dir = sys::data_dir().join("thumbs");
+        let dir = thumbs_dir();
         self.client.with_session(
             move |s| async move { s.snapshot(&cam).await.map(|b| (b, cam)) },
             move |r| {
@@ -1369,7 +1428,6 @@ impl App {
             let Some(c) = cams.get(i % cams.len().max(1)) else { return };
             let when_ms = now_ms() - (n - i) as i64 * 11 * 60_000;
             self.history.push(HistoryEntry {
-                when: String::new(),
                 when_ms,
                 camera_id: c.id.clone(),
                 camera_name: c.name.clone(),
@@ -1381,22 +1439,28 @@ impl App {
         self.refresh_history();
     }
 
-    fn set_thumbnail(&mut self, when_ms: i64, path: String) {
-        let mut found = false;
-        let mut items: Vec<HistoryEntry> = self.history.iter().cloned().collect();
-        for e in items.iter_mut() {
-            if e.when_ms == when_ms {
-                e.thumbnail = Some(path.clone());
-                found = true;
+    /// Empties the history and deletes its pictures.
+    pub fn clear_history(&mut self) {
+        let dir = thumbs_dir();
+        let pics = self.history.clear();
+        if self.demo.is_none() {
+            for p in pics.iter().map(std::path::Path::new).filter(|p| p.parent() == Some(dir.as_path())) {
+                let _ = std::fs::remove_file(p);
             }
         }
-        if found {
-            let mut h = History::new(200);
-            for e in items.into_iter().rev() {
-                h.push(e);
-            }
-            self.history = h;
-            self.refresh_history();
+        self.save_history();
+        self.refresh_history();
+    }
+
+    /// Writes the history to its file if it changed. (The demo keeps none.)
+    fn save_history(&mut self) {
+        if self.demo.is_some() || !self.history.take_changed() {
+            return;
+        }
+        let path = history_path();
+        let tmp = path.with_extension("json.tmp");
+        if let Err(e) = std::fs::write(&tmp, self.history.to_json()).and_then(|_| std::fs::rename(&tmp, &path)) {
+            log::warn!("cannot save the alert history: {e}");
         }
     }
 
@@ -1543,16 +1607,17 @@ impl App {
             }
             self.fly_fetching.insert(c.id.clone());
             let cam = c.id.clone();
+            let failed = c.id.clone();
             self.client.with_session(
                 move |s| async move { s.snapshot(&cam).await.map(|b| (b, cam)) },
                 move |r| match r {
                     Ok((bytes, cam)) => {
-                        std::thread::spawn(move || match decode_thumb(&bytes, 320) {
-                            Some(thumb) => post(Cmd::FlyThumb { camera: cam, thumb }),
-                            None => post(Cmd::FlyThumb { camera: cam, thumb: flyout::Thumb { w: 0, h: 0, bgra: vec![] } }),
-                        });
+                        std::thread::spawn(move || post(Cmd::FlyThumb { thumb: decode_thumb(&bytes, 320), camera: cam }));
                     }
-                    Err(e) => log::debug!("flyout picture: {e:#}"),
+                    Err(e) => {
+                        log::debug!("flyout picture: {e:#}");
+                        post(Cmd::FlyThumb { camera: failed, thumb: None });
+                    }
                 },
             );
         }
@@ -1762,6 +1827,8 @@ impl App {
             extra.push(keep.join(","));
         }
         self.save();
+        // the new version reads it when it starts, and writes it from then on: not saved after this
+        self.save_history();
         // hand over tray and hotkeys to the new process
         tray::set_hotkeys(&[]);
         tray::remove();
@@ -1831,11 +1898,33 @@ impl App {
         for id in to_close {
             self.close_view(id);
         }
+        // windows without video: ask the console again where to get it
+        if matches!(self.status, ConnStatus::Connected { .. }) {
+            let ids: Vec<u64> = self.views.keys().copied().collect();
+            for id in ids {
+                let due = self.with_view(id, |v| match &mut v.ask_again {
+                    Some((at, _)) if now >= *at => {
+                        *at = u64::MAX; // until the answer
+                        true
+                    }
+                    Some(_) => false,
+                    // the address it has stopped working (they change when the console restarts)
+                    None => v.failed_tries() >= 3 && now >= v.asked_at + 30_000,
+                });
+                if due == Some(true) {
+                    self.ask_video_again(id);
+                }
+            }
+        }
+        if now >= self.next_history_save {
+            self.next_history_save = now + 2000;
+            self.save_history();
+        }
         // ring timeout -> missed
         if let Some(r) = &self.ring {
             if now >= r.until {
                 let r = self.ring.take().unwrap();
-                self.history.set_latest_outcome(&r.camera, "Missed");
+                self.history.set_latest_outcome(&r.camera, MISSED);
                 self.refresh_history();
                 self.with_view(r.view, |v| {
                     v.call = None;
@@ -1907,6 +1996,7 @@ impl App {
     pub fn quit(&mut self) {
         log::info!("quitting");
         self.save();
+        self.save_history();
         sys::end_soon();
         self.shutdown();
         sys::closing("event loop");
@@ -1914,9 +2004,27 @@ impl App {
     }
 }
 
+fn thumbs_dir() -> PathBuf {
+    sys::data_dir().join("thumbs")
+}
+
+fn history_path() -> PathBuf {
+    sys::data_dir().join("history.json")
+}
+
+fn load_history() -> History {
+    let path = history_path();
+    let Ok(s) = std::fs::read_to_string(&path) else { return History::new(HISTORY_MAX) };
+    History::from_json(HISTORY_MAX, &s).unwrap_or_else(|e| {
+        log::warn!("history.json unreadable ({e}); starting an empty history");
+        History::new(HISTORY_MAX)
+    })
+}
+
 fn prune_thumbs(dir: &std::path::Path) {
     if let Ok(rd) = std::fs::read_dir(dir) {
-        let mut files: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+        // history pictures start with their time; the last ones for notifications are here too
+        let mut files: Vec<_> = rd.flatten().filter(|e| e.file_name().to_string_lossy().starts_with(|c: char| c.is_ascii_digit())).map(|e| e.path()).collect();
         if files.len() > 220 {
             files.sort();
             for f in &files[..files.len() - 220] {

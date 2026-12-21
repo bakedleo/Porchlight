@@ -518,7 +518,7 @@ impl App {
                     };
                     (day, t.format("%H:%M:%S").to_string())
                 }
-                None => (String::new(), e.when.clone()),
+                None => (String::new(), String::new()),
             };
             let first = last_day.as_ref() != Some(&day);
             last_day = Some(day.clone());
@@ -865,8 +865,7 @@ impl App {
                 }
             }
             UiAct::HistoryClear => {
-                self.history = porchlight::core::misc::History::new(200);
-                self.refresh_history();
+                self.clear_history();
             }
         }
     }

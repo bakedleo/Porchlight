@@ -49,7 +49,8 @@ pub enum Cmd {
     /// A click in the tray flyout.
     Flyout(crate::app::flyout::Hit),
     /// A camera picture for the tray flyout arrived.
-    FlyThumb { camera: String, thumb: crate::app::flyout::Thumb },
+    /// A picture for the tray panel; None when none could be had.
+    FlyThumb { camera: String, thumb: Option<crate::app::flyout::Thumb> },
     Update(crate::app::updater::UpdateMsg),
     Ui(crate::app::ui::UiAct),
     Tick,

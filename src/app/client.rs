@@ -323,6 +323,18 @@ impl Client {
     }
 }
 
+/// A connection that lasted this long counts as good.
+const HELD: Duration = Duration::from_secs(10);
+/// How often the events connection is checked, and how long it may stay silent. (The console
+/// answers every check, so silence means the connection is dead.)
+const PING_EVERY: Duration = Duration::from_secs(15);
+const SILENT_MAX: Duration = Duration::from_secs(45);
+
+/// Wait before the next try: 1 s after a good connection, then 2, 4, 8, 16, at most 30 s.
+fn retry_delay(attempt: u32) -> Duration {
+    Duration::from_secs((1u64 << attempt.min(5)).min(30))
+}
+
 async fn run(mut cfg_rx: watch::Receiver<ConnConfig>, to_ui: Arc<dyn Fn(ToUi) + Send + Sync>, session: Arc<Mutex<Option<Session>>>) {
     let pins = Arc::new(Mutex::new(PinState::default()));
     loop {
@@ -341,6 +353,7 @@ async fn run(mut cfg_rx: watch::Receiver<ConnConfig>, to_ui: Arc<dyn Fn(ToUi) + 
         }
         let mut attempt = 0u32;
         let mut had_session = false;
+        let mut opened: Option<tokio::time::Instant> = None;
         'conn: loop {
             attempt += 1;
             to_ui(ToUi::Status(ConnStatus::Connecting { attempt }));
@@ -349,7 +362,7 @@ async fn run(mut cfg_rx: watch::Receiver<ConnConfig>, to_ui: Arc<dyn Fn(ToUi) + 
                 let addr = addr.trim_start_matches("https://").trim_end_matches('/').to_string();
                 let before: HashMap<String, String> = pins.lock().unwrap().pinned.clone();
                 let r = tokio::select! {
-                    r = connect_once(&addr, &cfg, pins.clone(), &to_ui, &session, &mut had_session) => r,
+                    r = connect_once(&addr, &cfg, pins.clone(), &to_ui, &session, &mut had_session, &mut opened) => r,
                     _ = cfg_rx.changed() => { break 'conn; }
                 };
                 let after = pins.lock().unwrap().pinned.clone();
@@ -357,9 +370,12 @@ async fn run(mut cfg_rx: watch::Receiver<ConnConfig>, to_ui: Arc<dyn Fn(ToUi) + 
                     to_ui(ToUi::Pins(after.into_iter().collect()));
                 }
                 *session.lock().unwrap() = None;
+                // a connection that held: the next tries start quickly again
+                if opened.take().map(|t| t.elapsed() >= HELD).unwrap_or(false) {
+                    attempt = 0;
+                }
                 match r {
                     Ok(()) => {
-                        attempt = 0;
                         last_err = anyhow!("connection closed");
                     }
                     Err(e) => {
@@ -369,7 +385,7 @@ async fn run(mut cfg_rx: watch::Receiver<ConnConfig>, to_ui: Arc<dyn Fn(ToUi) + 
                 }
             }
             to_ui(ToUi::Status(ConnStatus::Error(format!("{last_err:#}"))));
-            let delay = Duration::from_secs((1u64 << attempt.min(5)).min(30));
+            let delay = retry_delay(attempt);
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {}
                 _ = cfg_rx.changed() => { break 'conn; }
@@ -394,6 +410,7 @@ async fn connect_once(
     to_ui: &Arc<dyn Fn(ToUi) + Send + Sync>,
     session: &Arc<Mutex<Option<Session>>>,
     had_session: &mut bool,
+    opened: &mut Option<tokio::time::Instant>,
 ) -> Result<()> {
     let http = http_client(pins.clone())?;
     let mut sess = match cfg.auth {
@@ -414,8 +431,9 @@ async fn connect_once(
     };
     sess.video_tls = Some((pins.clone(), to_ui.clone()));
     load_cameras(&mut sess).await?;
-    to_ui(ToUi::Cameras(sess.cameras.clone()));
+    // first the session: the UI asks for video as soon as it has the cameras
     *session.lock().unwrap() = Some(sess.clone());
+    to_ui(ToUi::Cameras(sess.cameras.clone()));
     if *had_session {
         to_ui(ToUi::Resync);
     }
@@ -423,7 +441,7 @@ async fn connect_once(
     to_ui(ToUi::Status(ConnStatus::Connected { address: addr.to_string(), api: if sess.is_public() { "Integration API" } else { "private API" } }));
     let pins_now: BTreeMap<String, String> = pins.lock().unwrap().pinned.clone().into_iter().collect();
     to_ui(ToUi::Pins(pins_now));
-    follow_events(&mut sess, pins, to_ui, session).await
+    follow_events(&mut sess, pins, to_ui, session, opened).await
 }
 
 async fn login_private(addr: &str, http: reqwest::Client, user: &str, pass: &str) -> Result<Session> {
@@ -484,6 +502,7 @@ async fn follow_events(
     pins: Arc<Mutex<PinState>>,
     to_ui: &Arc<dyn Fn(ToUi) + Send + Sync>,
     session: &Arc<Mutex<Option<Session>>>,
+    opened: &mut Option<tokio::time::Instant>,
 ) -> Result<()> {
     let (url, public) = match &sess.auth {
         Auth::ApiKey(_) => (format!("wss://{}/proxy/protect/integration/v1/subscribe/events", sess.host), true),
@@ -504,8 +523,9 @@ async fn follow_events(
         .await
         .context("events websocket timed out")??;
     log::info!("events websocket open ({})", if public { "integration" } else { "private" });
+    *opened = Some(tokio::time::Instant::now());
     let (mut tx, mut rx) = ws.split();
-    let mut ping = tokio::time::interval(Duration::from_secs(60));
+    let mut ping = tokio::time::interval(PING_EVERY);
     ping.tick().await;
     let mut cams_refresh = tokio::time::interval(Duration::from_secs(300));
     cams_refresh.tick().await;
@@ -534,8 +554,8 @@ async fn follow_events(
                 }
             }
             _ = ping.tick() => {
-                if last_rx.elapsed() > Duration::from_secs(190) {
-                    bail!("no answer from the console for 3 minutes");
+                if last_rx.elapsed() > SILENT_MAX {
+                    bail!("the console stopped answering");
                 }
                 tx.send(Message::Ping(Vec::new().into())).await?;
             }
@@ -561,4 +581,14 @@ pub struct StreamPick {
     /// Filled in by the app (for its URL cache): the camera and the quality asked for.
     pub camera: String,
     pub asked: StreamQuality,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_delays() {
+        assert_eq!([0, 1, 2, 3, 4, 5, 9].map(|a| retry_delay(a).as_secs()), [1, 2, 4, 8, 16, 30, 30]);
+    }
 }

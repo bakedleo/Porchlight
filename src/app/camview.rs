@@ -56,6 +56,12 @@ pub struct View {
     pub quality: StreamQuality,
     /// Qualities the camera offers (known once a stream was fetched).
     pub qualities: Vec<StreamQuality>,
+    /// The console gave no video address: when to ask again, and how often that failed so far.
+    pub ask_again: Option<(u64, u32)>,
+    /// The rule whose alert opened it, and that rule's cooldown (starts when the window closes).
+    pub cooldown: Option<(String, u32)>,
+    /// When the video address was last asked for.
+    pub asked_at: u64,
     /// Quality to go back to when leaving full screen.
     pub fs_quality: Option<StreamQuality>,
     pub call: Option<CallState>,
@@ -155,6 +161,9 @@ impl View {
             muted: true,
             quality: StreamQuality::Medium,
             qualities: vec![],
+            ask_again: None,
+            cooldown: None,
+            asked_at: 0,
             fs_quality: None,
             call: None,
             mic_level: 0.0,
@@ -507,6 +516,16 @@ impl View {
     }
 
     /// Called by the app's tick: retry playback when due, watchdog.
+    /// True while the window shows a picture.
+    pub fn playing(&self) -> bool {
+        self.surface.as_ref().map(|s| s.playing).unwrap_or(false)
+    }
+
+    /// Failed tries in a row to play the video address it has.
+    pub fn failed_tries(&self) -> u32 {
+        self.surface.as_ref().map(|s| s.failed).unwrap_or(0)
+    }
+
     pub fn tick_retry(&mut self, now: u64) {
         if let Some(s) = &mut self.surface {
             s.tick(now);

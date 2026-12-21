@@ -80,7 +80,8 @@ from, and it talks only to your console.
   - A ring keeps ringing for 10 seconds by default (*Ring for* in *Doorbell and audio*);
     an unanswered ring is logged as missed.
 - **Alert history**: the last 200 alerts with a picture, grouped by day, filtered by camera
-  or kind. Click one to watch that camera live.
+  or kind. Click one to watch that camera live. It is kept across restarts and updates (in
+  `%LocalAppData%\Porchlight`); *Clear* deletes it and its pictures.
 - **Appearance** (*Settings → Appearance*): follow the Windows theme (the default), or always
   light or dark. Pick one of 15 icons for the notification area, the windows, the taskbar, and the
   Start menu and desktop shortcuts. (The program file itself keeps the Original icon, so Task

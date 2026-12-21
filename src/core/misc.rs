@@ -1,6 +1,7 @@
 //! Small pure helpers: hotkey strings, RTP packets for talkback, alert history.
 
 use crate::core::model::AlertType;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
 // ---------------------------------------------------------------- hotkeys
@@ -104,30 +105,71 @@ impl RtpPacketizer {
 
 // ---------------------------------------------------------------- history
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HistoryEntry {
-    /// Local time text, e.g. "14:03:22".
-    pub when: String,
     pub when_ms: i64,
     pub camera_id: String,
     pub camera_name: String,
     pub types: Vec<AlertType>,
     /// What happened: "Popup", "Toast", "Missed ring", "Answered", "Snoozed"...
     pub outcome: String,
+    /// Path of its picture.
+    #[serde(default)]
     pub thumbnail: Option<String>,
 }
+
+/// The outcome of a ring nobody has reacted to yet.
+pub const RINGING: &str = "Ringing";
+pub const MISSED: &str = "Missed";
 
 /// The last `cap` alerts, newest first.
 pub struct History {
     cap: usize,
+    dirty: bool,
     items: VecDeque<HistoryEntry>,
 }
 
 impl History {
     pub fn new(cap: usize) -> Self {
-        History { cap, items: VecDeque::new() }
+        History { cap, dirty: false, items: VecDeque::new() }
+    }
+
+    /// Reads a saved history. Entries it cannot read (from a newer version) are left out.
+    pub fn from_json(cap: usize, json: &str) -> serde_json::Result<Self> {
+        let all: Vec<serde_json::Value> = serde_json::from_str(json)?;
+        let mut h = History::new(cap);
+        h.items = all.into_iter().filter_map(|v| serde_json::from_value(v).ok()).take(cap).collect();
+        for e in h.items.iter_mut().filter(|e: &&mut HistoryEntry| e.outcome == RINGING) {
+            e.outcome = MISSED.into(); // Porchlight ended while it rang
+        }
+        Ok(h)
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(&self.items).unwrap_or_else(|_| "[]".into())
+    }
+
+    /// True when something changed since the last call.
+    pub fn take_changed(&mut self) -> bool {
+        std::mem::take(&mut self.dirty)
+    }
+
+    /// Empties it; returns the pictures of the entries.
+    pub fn clear(&mut self) -> Vec<String> {
+        self.dirty = true;
+        self.items.drain(..).filter_map(|e| e.thumbnail).collect()
+    }
+
+    /// Gives the entry of `when_ms` on this camera its picture. False when it is gone.
+    pub fn set_thumbnail(&mut self, camera_id: &str, when_ms: i64, path: &str) -> bool {
+        let Some(e) = self.items.iter_mut().find(|e| e.when_ms == when_ms && e.camera_id == camera_id) else { return false };
+        e.thumbnail = Some(path.to_string());
+        self.dirty = true;
+        true
     }
     pub fn push(&mut self, e: HistoryEntry) {
+        self.dirty = true;
         self.items.push_front(e);
         while self.items.len() > self.cap {
             self.items.pop_back();
@@ -146,6 +188,7 @@ impl History {
     pub fn set_latest_outcome(&mut self, camera_id: &str, outcome: &str) {
         if let Some(e) = self.items.iter_mut().find(|e| e.camera_id == camera_id) {
             e.outcome = outcome.to_string();
+            self.dirty = true;
         }
     }
     pub fn add_types(&mut self, camera_id: &str, types: &[AlertType]) {
@@ -153,6 +196,7 @@ impl History {
             for t in types {
                 if !e.types.contains(t) {
                     e.types.push(*t);
+                    self.dirty = true;
                 }
             }
         }
@@ -189,7 +233,6 @@ mod tests {
         let mut h = History::new(200);
         for i in 0..250 {
             h.push(HistoryEntry {
-                when: String::new(),
                 when_ms: i,
                 camera_id: format!("c{}", i % 3),
                 camera_name: String::new(),
@@ -203,5 +246,28 @@ mod tests {
         h.set_latest_outcome("c0", "Answered");
         assert_eq!(h.iter().find(|e| e.camera_id == "c0").unwrap().outcome, "Answered");
         assert_eq!(h.iter().filter(|e| e.outcome == "Answered").count(), 1);
+    }
+
+    #[test]
+    fn history_survives_a_restart() {
+        let e = |ms, cam: &str, outcome: &str| HistoryEntry { when_ms: ms, camera_id: cam.into(), camera_name: "Cam \"é\"".into(), types: vec![AlertType::Person], outcome: outcome.into(), thumbnail: None };
+        let mut h = History::new(3);
+        assert!(!h.take_changed());
+        for i in 0..4 {
+            h.push(e(i, "a", "Window"));
+        }
+        assert!(h.set_thumbnail("a", 3, r"C:\x\3.jpg") && !h.set_thumbnail("a", 0, "gone") && !h.set_thumbnail("b", 3, "other camera"));
+        assert!(h.take_changed() && !h.take_changed());
+        let back = History::from_json(3, &h.to_json()).unwrap();
+        assert_eq!(back.iter().collect::<Vec<_>>(), h.iter().collect::<Vec<_>>());
+        // a ring that was cut off, and an entry from a newer version
+        h.push(e(9, "door", RINGING));
+        let json = h.to_json().replacen('[', r#"[{"whenMs":10,"types":["somethingNew"]},"#, 1);
+        let mut back = History::from_json(3, &json).unwrap();
+        assert_eq!(back.len(), 3);
+        assert_eq!(back.iter().next().unwrap().outcome, MISSED);
+        assert_eq!(back.clear(), vec![r"C:\x\3.jpg".to_string()]);
+        assert!(back.is_empty() && back.take_changed());
+        assert!(History::from_json(3, "{broken").is_err());
     }
 }

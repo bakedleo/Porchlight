@@ -2,7 +2,8 @@
 //!
 //! Protect sends one event per detection (a Person and a Vehicle on the same camera are two
 //! events). The engine keeps the open events per camera and raises one alert per camera while
-//! any of its events is open; types accumulate as chips until the camera goes quiet.
+//! any of its events is open. Which types make an alert is up to the rules: `AlertRuns` keeps,
+//! per camera, the types an alert was raised for, so that plain motion does not hold it open.
 
 use crate::core::model::{AlertType, ProtectEvent};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -11,8 +12,11 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 pub enum AlertChange {
     /// First open event on a quiet camera.
     Started { camera: String, types: BTreeSet<AlertType> },
-    /// More types seen, or another event opened, while the camera alert is active.
+    /// More types seen, or another event opened, while the camera is active. `types` are those
+    /// of the open events.
     Updated { camera: String, types: BTreeSet<AlertType> },
+    /// An event ended and took the last of a type with it; other events (`types`) are still open.
+    Narrowed { camera: String, types: BTreeSet<AlertType> },
     /// The last open event on the camera ended.
     Ended { camera: String },
     /// A doorbell ring. Rings are instant: they are not tracked as open events.
@@ -129,6 +133,12 @@ impl EventEngine {
             if cs.open.is_empty() {
                 cs.types.clear();
                 out.push(AlertChange::Ended { camera: cam });
+            } else {
+                let left: BTreeSet<AlertType> = cs.open.iter().filter_map(|id| self.events.get(id)).flat_map(|t| t.types.iter().copied()).collect();
+                if left != cs.types {
+                    cs.types = left.clone();
+                    out.push(AlertChange::Narrowed { camera: cam, types: left });
+                }
             }
         }
         self.gc();
@@ -168,6 +178,44 @@ impl EventEngine {
     fn gc(&mut self) {
         if self.events.len() > 2000 {
             self.events.retain(|_, t| !t.ended);
+        }
+    }
+}
+
+/// What is left of a camera's alert after some of its events ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Left {
+    /// No alert was raised in this run: nothing to do.
+    Nothing,
+    /// Something the alert was raised for is still there.
+    Going,
+    /// What the alert was raised for is gone (other events may still be open).
+    Over,
+}
+
+/// Per camera, the types an alert was raised for since the alert began.
+#[derive(Debug, Default)]
+pub struct AlertRuns {
+    runs: HashMap<String, BTreeSet<AlertType>>,
+}
+
+impl AlertRuns {
+    /// An alert was raised (shown or only written to the history) for `types`.
+    /// True when it is a new alert, false when it adds to a running one.
+    pub fn raise(&mut self, camera: &str, types: &[AlertType]) -> bool {
+        let first = !self.runs.contains_key(camera);
+        self.runs.entry(camera.to_string()).or_default().extend(types);
+        first
+    }
+
+    /// Events ended; `open` are the types still there.
+    pub fn narrow(&mut self, camera: &str, open: &BTreeSet<AlertType>) -> Left {
+        let Some(run) = self.runs.get(camera) else { return Left::Nothing };
+        if run.is_disjoint(open) {
+            self.runs.remove(camera);
+            Left::Over
+        } else {
+            Left::Going
         }
     }
 }
@@ -212,7 +260,7 @@ mod tests {
         let c = e.apply(&add("e2", "cam", &[Vehicle], 2), 2);
         assert_eq!(c, vec![AlertChange::Updated { camera: "cam".into(), types: set(&[Person, Vehicle]) }]);
         // first ends: camera still active, no Ended
-        assert!(e.apply(&end("e1", 3), 3).is_empty());
+        assert_eq!(e.apply(&end("e1", 3), 3), vec![AlertChange::Narrowed { camera: "cam".into(), types: set(&[Vehicle]) }]);
         assert_eq!(e.apply(&end("e2", 4), 4), vec![AlertChange::Ended { camera: "cam".into() }]);
     }
 
@@ -271,6 +319,40 @@ mod tests {
         ended.end_ms = Some(3);
         assert!(e.apply(&ended, 3).is_empty());
         assert!(!e.is_active("door"));
+    }
+
+    #[test]
+    fn plain_motion_does_not_hold_a_person_alert() {
+        let mut e = EventEngine::new();
+        let mut runs = AlertRuns::default();
+        let motion = |id: &str, at| ProtectEvent { kind: Some("motion".into()), ..add(id, "cam", &[Motion], at) };
+        // motion alone matches no rule; then a person comes: a new alert, though the camera was active
+        e.apply(&motion("m1", 1), 1);
+        assert_eq!(e.apply(&add("p1", "cam", &[Person], 2), 2), vec![AlertChange::Updated { camera: "cam".into(), types: set(&[Motion, Person]) }]);
+        assert!(runs.raise("cam", &[Person]));
+        // a second person event adds to it, and one of the two ending changes nothing
+        e.apply(&add("p2", "cam", &[Person], 3), 3);
+        assert!(!runs.raise("cam", &[Person]));
+        assert!(e.apply(&end("p1", 4), 4).is_empty());
+        // the last person leaves while motion goes on: the alert is over
+        assert_eq!(e.apply(&end("p2", 5), 5), vec![AlertChange::Narrowed { camera: "cam".into(), types: set(&[Motion]) }]);
+        assert_eq!(runs.narrow("cam", &set(&[Motion])), Left::Over);
+        // more motion does not bring the person back
+        assert_eq!(e.apply(&motion("m2", 6), 6), vec![AlertChange::Updated { camera: "cam".into(), types: set(&[Motion]) }]);
+        // the next person is a new alert
+        e.apply(&add("p3", "cam", &[Person], 7), 7);
+        assert!(runs.raise("cam", &[Person]));
+    }
+
+    #[test]
+    fn runs_end_when_their_types_are_gone() {
+        let mut runs = AlertRuns::default();
+        assert_eq!(runs.narrow("cam", &set(&[Motion])), Left::Nothing);
+        runs.raise("cam", &[Person]);
+        runs.raise("cam", &[Person, Vehicle]);
+        assert_eq!(runs.narrow("cam", &set(&[Vehicle, Motion])), Left::Going);
+        assert_eq!(runs.narrow("cam", &set(&[])), Left::Over);
+        assert_eq!(runs.narrow("cam", &set(&[])), Left::Nothing);
     }
 
     #[test]
