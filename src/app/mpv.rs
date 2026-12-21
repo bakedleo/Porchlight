@@ -223,7 +223,22 @@ impl Drop for Player {
     fn drop(&mut self) {
         unsafe {
             (self.api.set_wakeup_callback)(self.h, None, std::ptr::null_mut());
-            (self.api.terminate_destroy)(self.h);
+        }
+        // Not on this thread. mpv ends its sound output on the thread that calls this, and that
+        // includes a CoUninitialize for a CoInitializeEx it made on a thread of its own. On the UI
+        // thread each closed window took one of ours; once none was left, Windows unloaded the
+        // taskbar object winit keeps, and opening Settings or the history crashed.
+        let (h, destroy) = (self.h as usize, self.api.terminate_destroy);
+        let end = move || unsafe {
+            use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED); // the one mpv gives back
+            destroy(h as *mut _);
+        };
+        match std::thread::Builder::new().name("mpv-end".into()).spawn(end) {
+            Ok(t) => {
+                let _ = t.join();
+            }
+            Err(e) => log::error!("cannot end a player: {e}"), // left running: better than a crash later
         }
     }
 }
