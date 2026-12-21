@@ -187,6 +187,7 @@ fn run_script(script: &str) {
             "trayclick" => push(Cmd::TrayClick),
             "hotkey" => push(Cmd::Hotkey(arg.parse().unwrap_or(0))),
             "traymenu" => push(Cmd::TrayMenu),
+            "checkupdates" => push(Cmd::Ui(app::ui::UiAct::CheckUpdates)),
             "quit" => push(Cmd::Menu(99)),
             "history" => push(Cmd::FillHistory(arg.parse().unwrap_or(10))),
             // stands in for the Windows theme; the app looks again when Windows sends WM_SETTINGCHANGE

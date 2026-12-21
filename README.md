@@ -162,8 +162,9 @@ and every 6 hours. Before installing anything it checks three things:
 - its minisign signature, made with the release key whose public half is built into the app;
 - that the signed version is the version offered.
 
-It installs when no alert window or call is open, restarts itself, and if the new version does not
-start properly it puts the old one back and skips that version. In *Settings → Updates*
+*Check now* in *Settings → Updates* only looks for an update and shows what is new; *Update now*
+installs it. With automatic updates, Porchlight installs one by itself when no alert window or
+call is open. It then restarts, and if the new version does not start properly it puts the old one back and skips that version. In *Settings → Updates*
 choose automatic, notify only, or off, and stable or pre-release.
 
 ## Command line

@@ -62,6 +62,8 @@ pub struct UpdateState {
     pub available: Option<String>,
     pub ready: Option<(String, String)>,
     pub install_when_ready: bool,
+    /// "Check now" was used: nothing installs by itself until Settings is closed.
+    pub asked: bool,
     /// Release notes of the available version (markdown, shown as plain text).
     pub notes: String,
     pub next_check: u64,
@@ -1778,18 +1780,27 @@ impl App {
             UpdateMsg::UpToDate => {
                 self.update.status = format!("Up to date (checked {}).", chrono::Local::now().format("%H:%M"));
                 self.update.available = None;
+                self.update.ready = None;
+                self.update.install_when_ready = false;
             }
             UpdateMsg::Available { version, notes } => {
-                self.update.status = format!("Porchlight {version} is available.");
+                self.update.status = format!("Version {version} is available. You have {}.", porchlight::VERSION);
                 self.update.notes = notes;
-                if self.update.available.as_deref() != Some(&version) {
-                    tray::notify("Porchlight update", &format!("Version {version} is available. Open Settings > Updates, or right-click the tray icon > Update now."));
+                if self.update.ready.as_ref().map(|r| r.0 != version).unwrap_or(false) {
+                    self.update.ready = None; // an older one was downloaded earlier
+                }
+                if !self.update.asked && self.update.available.as_deref() != Some(&version) {
+                    tray::notify("Porchlight update", &format!("Version {version} is available. Open Settings > Updates to install it."));
                 }
                 self.update.available = Some(version);
+                if self.update.install_when_ready {
+                    // "Update now" was clicked while this check ran
+                    self.start_update_check(true);
+                }
             }
             UpdateMsg::Ready { version, notes } => {
                 self.update.notes = notes.clone();
-                self.update.status = format!("Porchlight {version} is downloaded and verified.");
+                self.update.status = format!("Version {version} is downloaded and checked. You have {}.", porchlight::VERSION);
                 self.update.available = Some(version.clone());
                 self.update.ready = Some((version, notes));
             }
@@ -1807,7 +1818,6 @@ impl App {
             self.install_update(&v);
         } else {
             self.update.install_when_ready = true;
-            self.update.status = "Downloading the update...".into();
             self.start_update_check(true);
             self.refresh_update_ui();
         }
@@ -1964,9 +1974,13 @@ impl App {
             self.update.next_check = now + 6 * 3600 * 1000;
             self.start_update_check(self.settings.updates.mode == UpdateMode::Automatic);
         }
+        if self.update.asked && !self.settings_open() {
+            self.update.asked = false;
+        }
         if let Some((v, _)) = self.update.ready.clone() {
-            let auto = self.settings.updates.mode == UpdateMode::Automatic || self.update.install_when_ready;
-            if auto && (self.idle() || self.update.install_when_ready) && now - self.started > 30_000 {
+            let by_itself = self.settings.updates.mode == UpdateMode::Automatic && !self.update.asked && self.idle() && now - self.started > 30_000;
+            // (a few seconds after the start: an update that just ran must finish first)
+            if by_itself || (self.update.install_when_ready && now - self.started > 5_000) {
                 self.update.install_when_ready = false;
                 self.install_update(&v);
             }

@@ -266,6 +266,7 @@ export component SettingsWindow inherits Window {
     in property <string> update-status;
     in property <string> update-notes;
     in property <bool> update-ready;
+    in property <bool> update-busy;
     callback save-updates();
     callback check-updates();
     callback install-update();
@@ -948,7 +949,7 @@ export component SettingsWindow inherits Window {
                                 horizontal-stretch: 1;
                                 alignment: center;
                                 spacing: 2px;
-                                Text { text: root.update-ready ? "An update is ready" : "Porchlight " + root.version; color: Look.text; font-size: 16px; font-weight: 600; }
+                                Text { text: root.update-ready ? "An update is available" : "Porchlight " + root.version; color: Look.text; font-size: 16px; font-weight: 600; }
                                 Text { text: root.update-status; wrap: word-wrap; color: Look.text-dim; }
                             }
                             VerticalLayout {
@@ -956,8 +957,8 @@ export component SettingsWindow inherits Window {
                                 alignment: center;
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    if root.update-ready: Button { text: "Update now"; primary: true; clicked => { root.install-update(); } }
-                                    Button { text: "Check now"; clicked => { root.check-updates(); } }
+                                    if root.update-ready: Button { text: "Update now"; primary: true; enabled: !root.update-busy; clicked => { root.install-update(); } }
+                                    Button { text: "Check now"; enabled: !root.update-busy; clicked => { root.check-updates(); } }
                                 }
                             }
                         }

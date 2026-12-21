@@ -418,6 +418,10 @@ impl App {
         w.set_hk_status(s(&self.hotkey_status));
     }
 
+    pub fn settings_open(&self) -> bool {
+        self.settings_win.as_ref().map(|w| w.window().is_visible()).unwrap_or(false)
+    }
+
     pub fn refresh_update_ui(&self) {
         let Some(w) = &self.settings_win else { return };
         let mut st = self.update.status.clone();
@@ -425,12 +429,13 @@ impl App {
             st = "Not checked yet.".into();
         }
         if self.update.checking {
-            st = "Checking...".into();
+            st = if self.update.install_when_ready { "Downloading the update. Porchlight restarts when it is done." } else { "Checking..." }.into();
         }
+        w.set_update_busy(self.update.checking);
         w.set_update_status(s(&st));
         w.set_update_ready(self.update.ready.is_some() || self.update.available.is_some());
         let notes: String = if self.update.available.is_some() {
-            self.update.notes.lines().map(|l| l.trim_start_matches('#').trim_start()).collect::<Vec<_>>().join("\n").trim().chars().take(2500).collect()
+            self.update.notes.replace(['*', '`'], "").lines().map(|l| l.trim_start_matches('#').trim_start()).map(|l| l.strip_prefix("- ").map(|t| format!("\u{2022} {t}")).unwrap_or(l.to_string())).collect::<Vec<_>>().join("\n").trim().chars().take(2500).collect()
         } else {
             String::new()
         };
@@ -736,9 +741,9 @@ impl App {
                 self.save();
             }
             UiAct::CheckUpdates => {
-                let dl = self.settings.updates.mode == UpdateMode::Automatic;
-                self.update.status = "Checking...".into();
-                self.start_update_check(dl);
+                // only looks: installing is for "Update now", or for later when updates are automatic
+                self.update.asked = true;
+                self.start_update_check(false);
             }
             UiAct::InstallUpdate => self.handle(Cmd::Menu(30)),
             UiAct::SetAutostart(on) => {
