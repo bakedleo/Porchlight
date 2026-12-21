@@ -12,6 +12,12 @@ use windows::Win32::UI::Shell::*;
 static LATEST: AtomicU32 = AtomicU32::new(0);
 static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Where 1.2.0-m2 kept the icons; an older uninstaller does not know that folder and leaves it.
+static M2_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+fn m2_dir() -> PathBuf {
+    sys::exe_dir().join("icons")
+}
+
 /// Points the shortcuts at the icon, on a thread of its own. Installed copy only: a portable
 /// one has no shortcuts of ours. Runs at every start too, as the installer resets them.
 pub fn sync(style: &'static IconStyle) {
@@ -35,7 +41,7 @@ pub fn sync(style: &'static IconStyle) {
 
 fn run(style: &IconStyle) -> anyhow::Result<usize> {
     // a file per icon: Windows caches icons by path
-    let dir = sys::exe_dir().join("icons");
+    let dir = sys::data_dir().join("icons");
     std::fs::create_dir_all(&dir)?;
     let ico = dir.join(format!("{}.ico", style.id));
     let data = ico_bytes(style)?;
@@ -62,6 +68,10 @@ fn run(style: &IconStyle) -> anyhow::Result<usize> {
         CoUninitialize();
     }
     sys::set_installed_icon(&ico);
+    let old = M2_DIR.get_or_init(m2_dir);
+    if old.exists() {
+        let _ = std::fs::remove_dir_all(old);
+    }
     Ok(changed)
 }
 
@@ -122,7 +132,7 @@ unsafe fn point_at(lnk: &Path, exe: &Path, ico: &Path, ours: &Path) -> windows::
     let mut index = 0;
     link.GetIconLocation(&mut buf, &mut index)?;
     let now = text(&buf);
-    let from_us = now.is_empty() || same(&now, exe) || now.to_lowercase().starts_with(&ours.to_string_lossy().to_lowercase());
+    let from_us = now.is_empty() || same(&now, exe) || [ours, M2_DIR.get_or_init(m2_dir)].iter().any(|d| now.to_lowercase().starts_with(&d.to_string_lossy().to_lowercase()));
     if !from_us || same(&now, ico) {
         return Ok(false);
     }
