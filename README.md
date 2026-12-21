@@ -84,8 +84,9 @@ from, and it talks only to your console.
 - **Appearance** (*Settings → Appearance*): follow the Windows theme (the default), or always
   light or dark. Pick one of 15 icons for the notification area, the windows, the taskbar, and the
   Start menu and desktop shortcuts. (The program file itself keeps the Original icon, so Task
-  Manager shows that one.) Colors are neutral with your Windows accent
-  color; you can pick the color scheme of any icon, or have the colors match the icon you pick.
+  Manager shows that one.) Start's *Recently added* entry may show
+  an earlier icon, probably until you next sign in to Windows; an app cannot refresh it.
+  Colors are neutral with your Windows accent color; you can pick the color scheme of any icon, or have the colors match the icon you pick.
 - **Hotkeys** you can change (Ctrl+Alt+D close alert windows, Ctrl+Alt+S snooze, Ctrl+Alt+A
   answer), and an option to start with Windows.
 - **Secure by default**: the console certificate is pinned the first time Porchlight connects
