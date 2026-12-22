@@ -176,8 +176,8 @@ fn cs(s: &str) -> CString {
 pub struct Player {
     h: Handle,
     api: &'static Api,
-    /// The clip it reads from: must outlive the player.
-    clip: Option<Arc<ClipData>>,
+    /// The clips it reads from: must outlive the player.
+    clips: Vec<Arc<ClipData>>,
 }
 
 unsafe impl Send for Player {}
@@ -190,7 +190,7 @@ impl Player {
         if h.is_null() {
             bail!("mpv_create failed");
         }
-        let p = Player { h, api, clip: None };
+        let p = Player { h, api, clips: vec![] };
         if wid != 0 {
             p.set_option("wid", &wid.to_string())?;
         }
@@ -267,15 +267,17 @@ impl Player {
         Ok(())
     }
 
-    /// Plays a clip from memory (once per player).
-    pub fn play_clip(&mut self, data: Arc<ClipData>) -> Result<()> {
+    /// Plays a clip from memory, from the start or with `left` seconds to go.
+    pub fn play_clip(&mut self, data: Arc<ClipData>, left: Option<f64>) -> Result<()> {
         let add = self.api.stream_cb_add_ro.ok_or_else(|| anyhow!("this libmpv-2.dll cannot play from memory"))?;
-        let r = unsafe { add(self.h, cs("porchclip").as_ptr(), Arc::as_ptr(&data) as *mut c_void, clip_open) };
+        let name = format!("porchclip{}", self.clips.len());
+        let r = unsafe { add(self.h, cs(&name).as_ptr(), Arc::as_ptr(&data) as *mut c_void, clip_open) };
         if r < 0 {
             bail!("{}", self.err(r));
         }
-        self.clip = Some(data);
-        self.command_ok(&["loadfile", "porchclip://clip", "replace"])
+        self.clips.push(data);
+        self.set("start", &left.map(|l| format!("-{:.3}", l.max(0.05))).unwrap_or("none".into()));
+        self.command_ok(&["loadfile", &format!("{name}://clip"), "replace"])
     }
 
     pub fn load(&self, url: &str) {
@@ -332,7 +334,7 @@ impl Drop for Player {
             Err(e) => {
                 // left running: better than a crash later
                 log::error!("cannot end a player: {e}");
-                std::mem::forget(self.clip.take());
+                std::mem::forget(std::mem::take(&mut self.clips));
             }
         }
     }

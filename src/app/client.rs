@@ -290,9 +290,10 @@ impl Session {
         }
     }
 
-    /// The camera's recording from `from` to `to` (ms) as an MP4. (Private API; signed-in accounts only.)
-    pub async fn recording(&self, camera: &str, from: i64, to: i64) -> Result<reqwest::Response> {
-        let path = format!("/proxy/protect/api/video/export?camera={camera}&start={from}&end={to}&channel=0");
+    /// The camera's recording from `from` to `to` (ms) as an MP4, in full quality or the small one.
+    /// (Private API; signed-in accounts only.)
+    pub async fn recording(&self, camera: &str, from: i64, to: i64, small: bool) -> Result<reqwest::Response> {
+        let path = format!("/proxy/protect/api/video/export?camera={camera}&start={from}&end={to}&channel={}", small as u8);
         let send = self.req(reqwest::Method::GET, &path).timeout(Duration::from_secs(600)).send();
         tokio::time::timeout(Duration::from_secs(40), send).await.map_err(|_| anyhow!("the console took too long"))?.map_err(|_| anyhow!("the console did not answer"))
     }
@@ -304,6 +305,11 @@ impl Session {
             path += &format!("&types={k}");
         }
         self.req(reqwest::Method::GET, &path).timeout(Duration::from_secs(40)).send().await.map_err(|_| anyhow!("the console did not answer"))
+    }
+
+    /// The cameras as the private API lists them.
+    pub async fn private_cameras(&self) -> Result<reqwest::Response> {
+        self.req(reqwest::Method::GET, "/proxy/protect/api/cameras").timeout(Duration::from_secs(20)).send().await.map_err(|_| anyhow!("the console did not answer"))
     }
 
     pub async fn event_picture(&self, id: &str) -> Result<reqwest::Response> {

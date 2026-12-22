@@ -40,7 +40,8 @@ pub enum Cmd {
     /// A talkback session for a call view is ready (or failed).
     Talkback { view: u64, result: Result<porchlight::core::protect::TalkbackSession, String> },
     /// A recording can start playing.
-    ClipReady { view: u64 },
+    /// `small`: the small version, to play until the real one is here.
+    ClipReady { view: u64, small: Option<std::sync::Arc<porchlight::core::clip::ClipData>> },
     /// It could not be had or played; with `part`, some of it is there and may play.
     ClipFailed { view: u64, error: String, part: bool },
     /// "Save clip" is done: the file, or why not. None: the user closed the dialog.

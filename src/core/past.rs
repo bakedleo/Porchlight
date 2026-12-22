@@ -4,10 +4,11 @@
 use crate::core::misc::HistoryEntry;
 use crate::core::model::{AlertType, ProtectEvent};
 use crate::core::rules::{match_rule, Action, Rule};
-use std::collections::BTreeSet;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// A detection from the console, with only the types the rules are about.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PastEvent {
     pub id: String,
     pub camera_id: String,
@@ -80,6 +81,94 @@ pub fn covered(e: &PastEvent, own: &HistoryEntry) -> bool {
         && e.end_ms.unwrap_or(e.start_ms) >= own.when_ms - SLACK_MS
 }
 
+/// Asked again on each look: the console may still add to detections as new as this.
+const UNSETTLED_MS: i64 = 15 * 60_000;
+/// An event without an end is looked at again for this long.
+const OPEN_MS: i64 = 86_400_000;
+
+/// The console's detections Porchlight knows, without gaps from `oldest` to `newest`. Kept in a
+/// file, so that the history has them at once and only asks for what is new.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Store {
+    /// The console and account they came from.
+    pub source: String,
+    /// The rules they were picked for.
+    pub rules: Vec<Rule>,
+    /// Newest first.
+    pub items: Vec<PastEvent>,
+    /// The console was asked up to this time (0: never).
+    pub newest: i64,
+    /// Start of the oldest event looked at.
+    pub oldest: Option<i64>,
+    /// The console has older ones.
+    pub more: bool,
+}
+
+impl Store {
+    /// What to ask for to be up to date again: from this time on. None: everything anew.
+    pub fn refresh_from(&self, rules: &[Rule]) -> Option<i64> {
+        if self.newest == 0 || self.rules != rules {
+            return None;
+        }
+        let from = self.newest - UNSETTLED_MS;
+        let open = self.items.iter().filter(|e| e.end_ms.is_none() && e.start_ms > self.newest - OPEN_MS).map(|e| e.start_ms).min();
+        Some(open.unwrap_or(from).min(from))
+    }
+
+    /// The answer about the time from `from` (None: anew) up to `to`. `all`: it is complete; if
+    /// not, there is a gap before it, and what was known before that is let go.
+    pub fn add_new(&mut self, from: Option<i64>, to: i64, events: Vec<PastEvent>, oldest: Option<i64>, all: bool) {
+        self.newest = to;
+        match from.filter(|_| all) {
+            Some(from) => {
+                self.items.retain(|e| e.start_ms < from);
+                self.oldest = self.oldest.or(oldest);
+            }
+            None => {
+                self.items.clear();
+                self.oldest = oldest;
+                self.more = !all;
+            }
+        }
+        self.add(events);
+    }
+
+    pub fn add_older(&mut self, events: Vec<PastEvent>, oldest: Option<i64>, more: bool) {
+        self.oldest = [self.oldest, oldest].into_iter().flatten().min();
+        self.more = more;
+        self.add(events);
+    }
+
+    fn add(&mut self, events: Vec<PastEvent>) {
+        let ids: HashSet<&str> = events.iter().map(|e| e.id.as_str()).collect();
+        self.items.retain(|e| !ids.contains(e.id.as_str()));
+        self.items.extend(events);
+        self.items.sort_by_key(|e| std::cmp::Reverse(e.start_ms));
+    }
+
+    /// Lets go of detections from before the cameras' oldest recordings.
+    pub fn trim(&mut self, begins: &HashMap<String, i64>) {
+        self.items.retain(|e| begins.get(&e.camera_id).map(|b| e.end_ms.unwrap_or(e.start_ms) >= *b).unwrap_or(true));
+        if let (Some(first), Some(oldest)) = (begins.values().min(), self.oldest) {
+            if oldest < *first {
+                self.more = false;
+            }
+        }
+    }
+
+    /// As it goes to the file: without what the user cleared.
+    pub fn to_json(&self, cleared: i64) -> String {
+        let mut s = self.clone();
+        if cleared > 0 && s.oldest.map(|o| o <= cleared).unwrap_or(false) {
+            s.items.retain(|e| e.start_ms > cleared);
+            s.oldest = Some(cleared);
+            s.more = true;
+        }
+        serde_json::to_string(&s).unwrap_or_default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,5 +227,54 @@ mod tests {
         assert!(!covered(&past(&[DoorbellRing], 110_000, None), &alert), "a ring has its own line");
         assert!(covered(&past(&[DoorbellRing], 101_000, None), &own(&[DoorbellRing], 100_000, None)));
         assert!(!covered(&PastEvent { camera_id: "b".into(), ..past(&[Person], 100_000, None) }, &alert));
+    }
+
+    fn pe(id: &str, start: i64, end: Option<i64>) -> PastEvent {
+        PastEvent { id: id.into(), camera_id: "cam".into(), types: vec![Person], start_ms: start, end_ms: end }
+    }
+    fn ids(s: &Store) -> String {
+        s.items.iter().map(|e| e.id.as_str()).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn store_grows_without_gaps() {
+        const M: i64 = 60_000;
+        let rules = default_rules();
+        let mut s = Store { rules: rules.clone(), ..Default::default() };
+        assert_eq!(s.refresh_from(&rules), None);
+        s.add_new(None, 1000 * M, vec![pe("c", 995 * M, None), pe("b", 900 * M, Some(901 * M))], Some(890 * M), false);
+        assert_eq!((ids(&s).as_str(), s.more, s.oldest), ("c b", true, Some(890 * M)));
+        // "c" had not ended: it is asked about again
+        assert_eq!(s.refresh_from(&rules), Some(985 * M));
+        s.add_new(Some(985 * M), 1100 * M, vec![pe("d", 1050 * M, Some(1051 * M)), pe("c", 995 * M, Some(996 * M))], Some(995 * M), true);
+        assert_eq!((ids(&s).as_str(), s.more, s.oldest), ("d c b", true, Some(890 * M)));
+        assert_eq!(s.items[1].end_ms, Some(996 * M));
+        assert_eq!(s.refresh_from(&rules), Some(1085 * M));
+        s.add_new(Some(1085 * M), 1200 * M, vec![], None, true);
+        assert_eq!((ids(&s).as_str(), s.oldest), ("d c b", Some(890 * M)));
+        // the last page before the ones there comes again at its edge
+        s.add_older(vec![pe("b", 900 * M, Some(901 * M)), pe("a", 800 * M, None)], Some(790 * M), false);
+        assert_eq!((ids(&s).as_str(), s.more, s.oldest), ("d c b a", false, Some(790 * M)));
+        // other rules: anew
+        assert_eq!(s.refresh_from(&rules[..1]), None);
+        // away for so long that not all of the time since could be had
+        s.add_new(Some(1185 * M), 9000 * M, vec![pe("z", 8000 * M, None)], Some(7000 * M), false);
+        assert_eq!((ids(&s).as_str(), s.more, s.oldest), ("z", true, Some(7000 * M)));
+    }
+
+    #[test]
+    fn store_lets_go() {
+        let mut s = Store::default();
+        s.add_new(None, 500, vec![pe("c", 300, Some(310)), pe("b", 200, Some(260)), pe("a", 100, Some(110))], Some(90), false);
+        let back: Store = serde_json::from_str(&s.to_json(0)).unwrap();
+        assert_eq!(back, s);
+        let back: Store = serde_json::from_str(&s.to_json(250)).unwrap();
+        assert_eq!((ids(&back).as_str(), back.oldest, back.more), ("c", Some(250), true));
+        s.trim(&[("cam".to_string(), 80)].into());
+        assert_eq!((ids(&s).as_str(), s.more), ("c b a", true));
+        s.trim(&[("cam".to_string(), 250)].into());
+        assert_eq!((ids(&s).as_str(), s.more), ("c b", false));
+        s.trim(&[("other".to_string(), 9999)].into());
+        assert_eq!(ids(&s), "c b");
     }
 }

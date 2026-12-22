@@ -5,6 +5,7 @@
 //! The video window is disabled, so mouse input goes to its parent (the camera window or tile),
 //! which owns the overlay's buttons.
 
+use porchlight::core::clip::ClipData;
 use crate::app::mpv::Player;
 use crate::app::overlay::Scene;
 use crate::app::sys::{mono_ms, wide};
@@ -34,6 +35,9 @@ thread_local! {
 /// Where a recording's playback is.
 #[derive(Default)]
 pub struct ClipPlay {
+    /// It plays the small version; the full one is still to come (or, if it ended before, is `better`).
+    pub small: bool,
+    pub better: Option<std::sync::Arc<ClipData>>,
     pub pos: f64,
     pub duration: f64,
     pub paused: bool,
@@ -152,9 +156,43 @@ impl Surface {
         self.apply_zoom();
     }
 
-    pub fn play_clip(&mut self, data: std::sync::Arc<porchlight::core::clip::ClipData>) -> Result<()> {
-        self.waiting_since = Some(mono_ms());
-        self.player.as_mut().ok_or_else(|| anyhow::anyhow!("no video player"))?.play_clip(data)
+    /// Plays a recording. When its small version plays already, the full one takes over at the
+    /// same moment. (Both end at the same time, but may start some seconds apart.)
+    pub fn play_clip(&mut self, data: std::sync::Arc<ClipData>, small: bool) -> Result<()> {
+        self.poll_clip();
+        let (pos, duration, ended) = self.clip.as_ref().map(|c| (c.pos, c.duration, c.ended)).unwrap_or_default();
+        if self.playing && ended {
+            // over already: for when it is played again
+            if let Some(c) = &mut self.clip {
+                c.better = Some(data);
+            }
+            return Ok(());
+        }
+        if !self.playing {
+            self.waiting_since = Some(mono_ms());
+        }
+        let left = self.playing.then_some(duration - pos);
+        self.player.as_mut().ok_or_else(|| anyhow::anyhow!("no video player"))?.play_clip(data, left)?;
+        if let Some(c) = &mut self.clip {
+            c.small = small;
+        }
+        if left.is_some() {
+            log::info!("{}: full quality from {pos:.1} s", self.name);
+        }
+        Ok(())
+    }
+
+    /// The full version that arrived after the small one had ended. True when it plays now.
+    fn play_better(&mut self, left: Option<f64>) -> bool {
+        let Some(c) = &mut self.clip else { return false };
+        let Some(data) = c.better.take() else { return false };
+        c.small = false;
+        c.ended = false;
+        let Some(p) = &mut self.player else { return false };
+        let ok = p.play_clip(data, left).is_ok();
+        // (not before: mpv would pause again at the end of the one that is over)
+        p.set("pause", "no");
+        ok
     }
 
     /// Reads where the recording is. (Asked a few times a second while its window is open.)
@@ -172,6 +210,9 @@ impl Surface {
 
     pub fn toggle_pause(&mut self) {
         self.poll_clip();
+        if self.play_better(None) {
+            return;
+        }
         let (Some(c), Some(p)) = (&self.clip, &self.player) else { return };
         if c.ended {
             p.command(&["seek", "0", "absolute"]);
@@ -191,6 +232,11 @@ impl Surface {
         let to = (if relative { c.pos + seconds } else { seconds }).clamp(0.0, c.duration.max(0.0));
         let was_ended = c.ended;
         c.pos = to;
+        if was_ended && c.better.is_some() {
+            let left = c.duration - to;
+            self.play_better(Some(left));
+            return;
+        }
         p.command(&["seek", &format!("{to:.2}"), "absolute"]);
         if was_ended && to < c.duration - 0.5 {
             c.ended = false;

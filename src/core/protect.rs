@@ -59,6 +59,21 @@ pub fn private_events(json: &[u8]) -> Result<Vec<ProtectEvent>> {
     Ok(arr.iter().filter_map(|e| event_fields(e, &["camera", "cameraId"])).collect())
 }
 
+/// The private API's list of cameras: since when each has recordings (the small ones go back
+/// further than the full ones). A camera without any is left out.
+pub fn recordings_begin(json: &[u8]) -> Result<std::collections::HashMap<String, i64>> {
+    let v: Value = serde_json::from_slice(json)?;
+    let arr = v.as_array().ok_or_else(|| anyhow!("cameras: not a list"))?;
+    Ok(arr
+        .iter()
+        .filter_map(|c| {
+            let video = c.pointer("/stats/video")?;
+            let t = ["recordingStart", "recordingStartLQ"].iter().filter_map(|k| video.get(*k)?.as_i64()).filter(|t| *t > 0).min()?;
+            Some((c.get("id")?.as_str()?.to_string(), t))
+        })
+        .collect())
+}
+
 /// `GET /v1/cameras` of the Integration API.
 pub fn public_cameras(json: &str) -> Result<Vec<Camera>> {
     let v: Value = serde_json::from_str(json)?;

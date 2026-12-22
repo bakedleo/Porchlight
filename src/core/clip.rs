@@ -99,6 +99,13 @@ pub struct Progress {
     pub done: bool,
 }
 
+/// (Not the video itself.)
+impl std::fmt::Debug for ClipData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ClipData({} bytes)", self.progress().len)
+    }
+}
+
 impl ClipData {
     pub fn set_total(&self, total: Option<u64>) {
         self.inner.lock().unwrap().total = total;

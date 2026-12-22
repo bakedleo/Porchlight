@@ -1,14 +1,15 @@
 //! The console's past detections in the alert history: loaded when the history is opened, more on
-//! demand, pictures only for the lines on screen. All of it stays in memory.
+//! demand, pictures for the lines on screen first. They and small pictures of them are kept in
+//! files (past.json, past/), so that the history has them at once, also without the console.
 
 use crate::app::state::App;
-use crate::app::sys::{mono_ms, now_ms};
+use crate::app::sys::{data_dir, mono_ms, now_ms};
 use crate::app::ui_queue::{post, Cmd};
 use porchlight::core::misc::HistoryEntry;
-use porchlight::core::past::{covered, kinds_for, rule_types, PastEvent};
-use porchlight::core::rules::Rule;
+use porchlight::core::past::{covered, kinds_for, rule_types, PastEvent, Store};
 use slint::{ComponentHandle, Model};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 
 /// Opening the history again asks the console again after this long.
 const FRESH_MS: u64 = 60_000;
@@ -16,7 +17,7 @@ const FRESH_MS: u64 = 60_000;
 const REACH_MS: i64 = 400 * 86_400_000;
 const PICTURES_AT_ONCE: usize = 4;
 const PICTURES_KEPT: usize = 400;
-const PICTURE_W: u32 = 208;
+pub const PICTURE_W: u32 = 208;
 
 /// Where the picture of a line comes from.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -42,33 +43,46 @@ pub fn small_pixels(bytes: &[u8]) -> Option<Pixels> {
     Some((px.width(), px.height(), px.into_raw()))
 }
 
+/// The file with the picture of the console's event.
+pub fn saved_picture(id: &str) -> Option<PathBuf> {
+    let ok = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    ok.then(|| data_dir().join("past").join(format!("{id}.jpg")))
+}
+
 /// What one round of asking brought.
 #[derive(Debug)]
 pub struct PastPage {
     pub events: Vec<PastEvent>,
-    /// Where the next round starts.
-    pub offset: u32,
     /// The console has older ones.
     pub more: bool,
     /// Start of the oldest event looked at.
     pub oldest: Option<i64>,
+    /// Since when each camera has recordings.
+    pub begins: HashMap<String, i64>,
+}
+
+/// What the console was asked for.
+#[derive(Clone, Copy, Default)]
+enum Asked {
+    #[default]
+    Nothing,
+    /// From a time on (None: anew), up to another one.
+    New(Option<i64>, i64),
+    Older,
 }
 
 #[derive(Default)]
 pub struct Past {
-    /// Newest first.
-    pub items: Vec<PastEvent>,
+    pub store: Store,
+    /// The file was read.
+    read: bool,
+    asked: Asked,
+    asked_rules: Vec<porchlight::core::rules::Rule>,
     /// Answers to an earlier start are ignored.
     run: u64,
-    /// Pages count back from this time.
-    end: i64,
-    offset: u32,
-    pub more: bool,
     pub loading: bool,
     pub error: Option<String>,
-    pub oldest: Option<i64>,
-    loaded_at: Option<u64>,
-    rules: Vec<Rule>,
+    asked_at: Option<u64>,
     pics: HashMap<Pic, slint::Image>,
     pic_order: VecDeque<Pic>,
     /// Asked for already (the answer may have been: none).
@@ -110,13 +124,17 @@ impl Line<'_> {
     }
 }
 
+fn past_path() -> PathBuf {
+    data_dir().join("past.json")
+}
+
 impl App {
     /// Porchlight's own lines and the console's, newest first, none twice.
     pub fn history_lines(&self) -> Vec<Line<'_>> {
         let mut v: Vec<Line> = self.history.iter().map(Line::Own).collect();
         if self.can_play_recordings() {
             let cleared = self.settings.history_cleared_ms;
-            v.extend(self.past.items.iter().filter(|e| e.start_ms > cleared && !self.history.iter().any(|h| covered(e, h))).map(Line::Console));
+            v.extend(self.past.store.items.iter().filter(|e| e.start_ms > cleared && !self.history.iter().any(|h| covered(e, h))).map(Line::Console));
         }
         v.sort_by_key(|l| std::cmp::Reverse(l.when()));
         v
@@ -129,6 +147,60 @@ impl App {
     /// Forgets what the console sent (another console or account).
     pub fn reset_past(&mut self) {
         self.past = Past { run: self.past.run + 1, ..Default::default() };
+        if self.demo.is_none() && !self.can_play_recordings() {
+            // no account any more: nor what it brought
+            let _ = std::fs::remove_file(past_path());
+            let _ = std::fs::remove_dir_all(data_dir().join("past"));
+        }
+    }
+
+    /// The console and account the detections come from.
+    fn past_source(&self) -> String {
+        let c = &self.settings.connection;
+        format!("{} {}", c.addresses.join(","), c.username)
+    }
+
+    fn read_past(&mut self) {
+        if std::mem::replace(&mut self.past.read, true) {
+            return;
+        }
+        let source = self.past_source();
+        match std::fs::read_to_string(past_path()).map(|s| serde_json::from_str::<Store>(&s)) {
+            Ok(Ok(s)) if s.source == source => self.past.store = s,
+            Ok(Err(e)) => log::warn!("past.json unreadable ({e}); asking the console again"),
+            _ => {}
+        }
+        self.past.store.source = source;
+    }
+
+    /// Writes the detections to their file, and drops the pictures of those that are gone.
+    pub fn save_past(&mut self) {
+        if self.demo.is_some() || !self.past.read {
+            return;
+        }
+        let cleared = self.settings.history_cleared_ms;
+        let json = self.past.store.to_json(cleared);
+        let keep: HashSet<String> = self.past.store.items.iter().filter(|e| e.start_ms > cleared).map(|e| format!("{}.jpg", e.id)).collect();
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        static NEWEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        use std::sync::atomic::Ordering::SeqCst;
+        let turn = NEWEST.fetch_add(1, SeqCst) + 1;
+        self.client.rt.spawn_blocking(move || {
+            let _one = LOCK.lock();
+            if turn != NEWEST.load(SeqCst) {
+                return; // a newer one waits
+            }
+            let path = past_path();
+            let tmp = path.with_extension("json.tmp");
+            if let Err(e) = std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, &path)) {
+                log::warn!("cannot save the console's detections: {e}");
+            }
+            for f in std::fs::read_dir(data_dir().join("past")).into_iter().flatten().flatten() {
+                if !keep.contains(f.file_name().to_string_lossy().as_ref()) {
+                    let _ = std::fs::remove_file(f.path());
+                }
+            }
+        });
     }
 
     /// The history is on screen: gets the newest detections unless they are fresh.
@@ -136,19 +208,16 @@ impl App {
         if self.demo.is_some() || !self.can_play_recordings() || !self.history_visible() {
             return;
         }
+        self.read_past();
         let p = &self.past;
-        let fresh = p.loaded_at.map(|t| mono_ms() < t + FRESH_MS).unwrap_or(false) && p.error.is_none();
-        if p.rules == self.settings.rules && (p.loading || fresh) {
+        let fresh = p.asked_at.map(|t| mono_ms() < t + FRESH_MS).unwrap_or(false) && p.error.is_none();
+        let from = p.store.refresh_from(&self.settings.rules);
+        if from.is_some() && (p.loading || fresh) || (from.is_none() && p.loading && p.asked_rules == self.settings.rules) {
             return;
         }
-        // the lines there stay until the new ones arrive
-        self.past.run += 1;
-        self.past.rules = self.settings.rules.clone();
-        self.past.end = now_ms();
-        self.past.offset = 0;
-        // pictures that failed get another chance
+        // the lines there stay until the new ones arrive; pictures that failed get another chance
         self.past.pic_asked = self.past.pics.keys().cloned().collect();
-        self.ask_past();
+        self.ask_past(Asked::New(from, now_ms()));
     }
 
     /// "Load older", "Try again" and "Show them".
@@ -157,29 +226,43 @@ impl App {
             return;
         }
         if self.past.error.is_none() && self.cleared_reached() {
-            self.settings.history_cleared_ms = 0;
+            let c = std::mem::take(&mut self.settings.history_cleared_ms);
             self.save();
-            self.refresh_history();
-            return;
+            self.save_past();
+            if self.past.store.items.iter().any(|e| e.start_ms <= c) {
+                self.refresh_history();
+                return;
+            }
         }
-        if self.past.loaded_at.is_none() {
-            self.freshen_past();
-        } else {
-            self.ask_past();
+        match self.past.asked {
+            Asked::Older => self.ask_past(Asked::Older),
+            _ if self.past.error.is_some() || self.past.store.newest == 0 => self.freshen_past(),
+            _ => self.ask_past(Asked::Older),
         }
     }
 
-    fn ask_past(&mut self) {
-        let kinds = kinds_for(&rule_types(&self.past.rules));
+    fn ask_past(&mut self, what: Asked) {
+        let rules = self.settings.rules.clone();
+        let kinds = kinds_for(&rule_types(&rules));
         self.past.error = None;
+        self.past.run += 1;
+        self.past.asked = what;
+        self.past.asked_rules = rules.clone();
+        let (span, all) = match what {
+            Asked::New(from, to) => ((from.unwrap_or(to - REACH_MS), to), from.is_some()),
+            _ => {
+                let to = self.past.store.oldest.unwrap_or_else(now_ms);
+                ((to - REACH_MS, to), false)
+            }
+        };
         if kinds.is_empty() {
-            self.past.items.clear();
-            self.past.more = false;
-            self.past.loaded_at = Some(mono_ms());
+            self.past.loading = false;
+            self.past.asked_at = Some(mono_ms());
+            self.past.store = Store { source: self.past_source(), rules, newest: span.1, ..Default::default() };
+            self.save_past();
         } else {
             self.past.loading = true;
-            let p = &self.past;
-            self.recordings.past(&self.client, p.run, (p.end - REACH_MS, p.end), p.offset, kinds, p.rules.clone());
+            self.recordings.past(&self.client, self.past.run, span, all, kinds, rules);
         }
         self.refresh_history();
     }
@@ -193,16 +276,19 @@ impl App {
         match r {
             Err(e) => p.error = Some(e),
             Ok(page) => {
-                if p.offset == 0 {
-                    p.items.clear();
+                let cleared = self.settings.history_cleared_ms;
+                let ids: Vec<String> = page.events.iter().filter(|e| e.start_ms > cleared).map(|e| e.id.clone()).collect();
+                match p.asked {
+                    Asked::New(from, to) => {
+                        p.store.rules = p.asked_rules.clone();
+                        p.store.add_new(from, to, page.events, page.oldest, !page.more);
+                        p.asked_at = Some(mono_ms());
+                    }
+                    _ => p.store.add_older(page.events, page.oldest, page.more),
                 }
-                let known: HashSet<String> = p.items.iter().map(|e| e.id.clone()).collect();
-                p.items.extend(page.events.into_iter().filter(|e| !known.contains(&e.id)));
-                p.items.sort_by_key(|e| std::cmp::Reverse(e.start_ms));
-                p.offset = page.offset;
-                p.more = page.more;
-                p.oldest = page.oldest.or(p.oldest);
-                p.loaded_at = Some(mono_ms());
+                p.store.trim(&page.begins);
+                self.save_past();
+                self.recordings.keep_pictures(&self.client, ids);
             }
         }
         self.refresh_history();
@@ -211,7 +297,7 @@ impl App {
     /// Older detections than this are left out because the user cleared the history.
     fn cleared_reached(&self) -> bool {
         let c = self.settings.history_cleared_ms;
-        c > 0 && self.past.loaded_at.is_some() && (!self.past.more || self.past.oldest.map(|o| o <= c).unwrap_or(false))
+        c > 0 && self.past.store.newest > 0 && (!self.past.store.more || self.past.store.oldest.map(|o| o <= c).unwrap_or(false))
     }
 
     /// The words and the button under the list.
@@ -224,18 +310,21 @@ impl App {
         if p.loading {
             return ("Getting detections from the console...".into(), "");
         }
+        if let Some(e) = p.error.as_ref().filter(|_| !p.store.items.is_empty()) {
+            return (format!("Nothing new from the console: {e}. These are the saved ones."), "Try again");
+        }
         if let Some(e) = &p.error {
             return (format!("No detections from the console: {e}."), "Try again");
         }
-        if p.loaded_at.is_none() {
+        if p.store.newest == 0 {
             return Default::default();
         }
         if self.cleared_reached() {
             return ("The console still has detections from before you cleared this list.".into(), "Show them");
         }
-        match p.oldest.filter(|_| p.more).and_then(|o| chrono::Local.timestamp_millis_opt(o).single()) {
+        match p.store.oldest.filter(|_| p.store.more).and_then(|o| chrono::Local.timestamp_millis_opt(o).single()) {
             Some(t) => (format!("Detections from the console back to {}.", t.format("%a %e %b, %H:%M").to_string().replace("  ", " ")), "Load older"),
-            None => ("These are all the detections the console has for your alert rules.".into(), ""),
+            None => ("These are all the detections the console has recordings of, for your alert rules.".into(), ""),
         }
     }
 

@@ -87,11 +87,16 @@ from, and it talks only to your console.
   also lists what the console detected while Porchlight was not running, for the cameras and
   alert types in your rules (an *ignore* rule leaves its detections out; schedules of other
   rules do not matter). *Load older* goes further back. *Clear* hides the ones before it, and
-  *Show them* under the list brings them back; nothing is deleted on the console. If the
-  console does not answer, the history shows Porchlight's own alerts and says why.
+  *Show them* under the list brings them back; nothing is deleted on the console.
+  - The list and small pictures are saved on the PC (`past.json` and `past` in
+    `%LocalAppData%\Porchlight`), so the history opens with them and only asks for what is new.
+    They are still there when the console does not answer. The videos are not saved.
+  - A saved detection goes when the console has no recording of that time any more, and all of
+    them when you remove the console account from the settings.
 - **Recordings**: a clicked alert plays from 5 seconds before it to 5 seconds after it (at most
-  two minutes), in a camera window with a time line. The clip is streamed into memory and
-  plays as it arrives; nothing is written to disk.
+  two minutes), in a camera window with a time line. A small version plays at once, and the
+  full quality takes over when it has loaded. Both stay in memory; no video is written to disk.
+  - For older alerts the console may have only the small version left. Then that one plays.
   - *Save clip* (the disk button, or right-click) writes it as an MP4 where you choose.
   - Keys: Space pauses, Left / Right skip 5 seconds, and the ones of the camera windows.
   - When there is no recording to be had, the camera opens live and says why.

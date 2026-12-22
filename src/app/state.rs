@@ -348,7 +348,7 @@ impl App {
                     self.refresh_history();
                 }
             }
-            Cmd::ClipReady { view } => self.on_clip_ready(view),
+            Cmd::ClipReady { view, small } => self.on_clip_ready(view, small),
             Cmd::ClipFailed { view, error, part } => self.on_clip_failed(view, &error, part),
             Cmd::ClipSaved { view, result } => self.on_clip_saved(view, result),
             Cmd::RecordingsChecked(r) => {
@@ -786,7 +786,7 @@ impl App {
             self.close_view(id);
         }
         let data = std::sync::Arc::new(ClipData::default());
-        let clip = camview::Clip { data: data.clone(), from, to, label: clip_label(when_ms) };
+        let clip = camview::Clip { data: data.clone(), small: None, from, to, label: clip_label(when_ms) };
         let (id, _) = self.open_window_for(camera, true, true, StreamQuality::Medium, Some(clip));
         if let Some((r, portrait)) = place {
             if self.with_view(id, |v| v.portrait) == Some(portrait) {
@@ -813,10 +813,14 @@ impl App {
         }
     }
 
-    fn on_clip_ready(&mut self, id: u64) {
+    fn on_clip_ready(&mut self, id: u64, small: Option<std::sync::Arc<ClipData>>) {
         let r = self.with_view(id, |v| {
-            let data = v.clip.as_ref()?.data.clone();
-            v.surface.as_mut()?.play_clip(data).err()
+            let is_small = small.is_some();
+            if is_small {
+                v.clip.as_mut()?.small = small.clone();
+            }
+            let data = small.or_else(|| Some(v.clip.as_ref()?.data.clone()))?;
+            v.surface.as_mut()?.play_clip(data, is_small).err()
         });
         if let Some(Some(e)) = r {
             self.on_clip_failed(id, &format!("{e:#}"), false);
@@ -828,7 +832,10 @@ impl App {
         log::info!("recording for window {id}: {error}");
         let Some((camera, playing)) = self.with_view(id, |v| (v.camera_id.clone(), v.playing())) else { return };
         if playing || part {
-            self.with_view(id, |v| v.show_toast("The rest of the recording did not arrive", 4000));
+            // (consoles keep the small version for longer: it is also the one to save then)
+            let small = self.with_view(id, |v| v.clip.as_mut().and_then(|c| c.small.clone().map(|s| c.data = s)).is_some()).unwrap_or(false);
+            let text = if small { "The console has only a small version of this one" } else { "The rest of the recording did not arrive" };
+            self.with_view(id, |v| v.show_toast(text, 4000));
             return;
         }
         if !self.camera(&camera).map(|c| c.connected).unwrap_or(false) {
@@ -1669,6 +1676,7 @@ impl App {
         let pics = self.history.clear();
         self.settings.history_cleared_ms = now_ms();
         self.save();
+        self.save_past();
         if self.demo.is_none() {
             for p in pics.iter().map(std::path::Path::new).filter(|p| p.parent() == Some(dir.as_path())) {
                 let _ = std::fs::remove_file(p);

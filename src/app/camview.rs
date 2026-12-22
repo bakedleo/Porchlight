@@ -43,6 +43,8 @@ pub enum CallState {
 /// The recording a window plays.
 pub struct Clip {
     pub data: Arc<ClipData>,
+    /// The small version, once it is here.
+    pub small: Option<Arc<ClipData>>,
     /// Its time span (ms).
     pub from: i64,
     pub to: i64,
@@ -1197,7 +1199,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_MPV => {
             let changed = v.surface.as_mut().map(|s| s.on_mpv()).unwrap_or(false);
             if let Some(error) = v.surface.as_mut().and_then(|s| s.clip.as_mut()).and_then(|c| c.error.take()) {
-                push(Cmd::ClipFailed { view: id, error, part: false });
+                let small = v.surface.as_ref().and_then(|s| s.clip.as_ref()).map(|c| c.small).unwrap_or(false);
+                if small && v.clip.as_ref().map(|c| !c.data.progress().done).unwrap_or(false) {
+                    log::info!("the small recording cannot be played ({error}); waiting for the full one");
+                } else {
+                    push(Cmd::ClipFailed { view: id, error, part: false });
+                }
             }
             if changed {
                 v.render();
