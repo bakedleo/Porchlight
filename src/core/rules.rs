@@ -183,10 +183,33 @@ pub fn match_rule<'a>(
     })
 }
 
+impl Rule {
+    /// Why this rule would never do anything, for the user. None: it is fine.
+    pub fn problem(&self) -> Option<&'static str> {
+        if self.types.is_empty() {
+            Some("Pick at least one alert type.")
+        } else if self.schedule.iter().any(|w| w.days & 0x7f == 0) {
+            Some("Pick at least one day for each time in the schedule.")
+        } else {
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use AlertType::*;
+
+    #[test]
+    fn rules_that_never_match_are_told() {
+        let mut r = Rule::new("x", &[Person], Action::Popup);
+        assert_eq!(r.problem(), None);
+        r.schedule = vec![ScheduleWindow { days: 0, start_min: 0, end_min: 60 }];
+        assert!(r.problem().unwrap().contains("day"));
+        r.types.clear();
+        assert!(r.problem().unwrap().contains("type"));
+    }
 
     fn set(t: &[AlertType]) -> BTreeSet<AlertType> {
         t.iter().copied().collect()

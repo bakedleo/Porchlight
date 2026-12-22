@@ -16,7 +16,8 @@ pub enum Cmd {
     /// A snapshot decoded for the clipboard (DIB and PNG bytes).
     Clipboard { dib: Vec<u8>, png: Vec<u8> },
     /// A move or resize ended; `slot` is the stack position it was dropped on, if any.
-    Moved { view: u64, slot: Option<usize> },
+    /// `resized`: the user pulled at an edge.
+    Moved { view: u64, slot: Option<usize>, resized: bool },
     TrayMenu,
     /// Windows changed its theme or accent colour.
     ThemeChanged,
@@ -27,6 +28,11 @@ pub enum Cmd {
     TrayClick,
     BalloonClick,
     Menu(u32),
+    /// Chosen in the menu of a camera window, or of a camera in the tray panel.
+    ViewPick { view: u64, id: u32 },
+    CamPick { camera: String, id: u32 },
+    /// A menu closed, with or without a choice.
+    MenuClosed,
     Hotkey(i32),
     Resumed,
     Client(ToUi),

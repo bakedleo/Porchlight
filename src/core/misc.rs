@@ -2,7 +2,7 @@
 
 use crate::core::model::AlertType;
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 // ---------------------------------------------------------------- hotkeys
 
@@ -38,6 +38,22 @@ pub fn parse_hotkey(s: &str) -> Option<(u32, u32)> {
         return None; // a bare letter would eat normal typing; F-keys alone are fine
     }
     Some((mods, key))
+}
+
+/// The text for keys the user pressed, as `parse_hotkey` reads it. None for keys that cannot be a
+/// hotkey, or that would get in the way of normal typing (a letter, alone or with Shift).
+pub fn format_hotkey(mods: u32, vk: u32) -> Option<String> {
+    let f_key = (0x70..=0x87).contains(&vk);
+    if !f_key && mods & (MOD_CONTROL | MOD_ALT | MOD_WIN) == 0 {
+        return None;
+    }
+    let key = match vk {
+        0x30..=0x39 | 0x41..=0x5A => (vk as u8 as char).to_string(),
+        0x70..=0x87 => format!("F{}", vk - 0x6F),
+        _ => ["Space", "Enter", "Esc", "Tab", "Home", "End", "PageUp", "PageDown", "Insert", "Delete", "Up", "Down", "Left", "Right"].into_iter().find(|k| vk_for(k) == Some(vk))?.to_string(),
+    };
+    let names = [(MOD_WIN, "Win+"), (MOD_CONTROL, "Ctrl+"), (MOD_ALT, "Alt+"), (MOD_SHIFT, "Shift+")];
+    Some(names.iter().filter(|(m, _)| mods & m != 0).map(|(_, n)| *n).chain([key.as_str()]).collect())
 }
 
 fn vk_for(k: &str) -> Option<u32> {
@@ -131,23 +147,32 @@ pub struct History {
     cap: usize,
     dirty: bool,
     items: VecDeque<HistoryEntry>,
+    /// The line (its time) of each camera's running alert. Not saved: after a restart nothing runs,
+    /// and what a line from before missed is not known.
+    running: HashMap<String, i64>,
 }
 
 impl History {
     /// The camera's running alert is over.
     pub fn set_end(&mut self, camera: &str, end_ms: i64) {
-        // (a ring is a moment; it may have come during the alert)
-        let ring = |e: &HistoryEntry| e.types == [AlertType::DoorbellRing];
-        if let Some(e) = self.items.iter_mut().find(|e| e.camera_id == camera && !ring(e)) {
-            if e.end_ms.is_none() {
-                e.end_ms = Some(end_ms);
-                self.dirty = true;
-            }
+        let Some(when) = self.running.remove(camera) else { return };
+        if let Some(e) = self.line(camera, when) {
+            e.end_ms = Some(end_ms.max(when));
+            self.dirty = true;
         }
     }
 
     pub fn new(cap: usize) -> Self {
-        History { cap, dirty: false, items: VecDeque::new() }
+        History { cap, dirty: false, items: VecDeque::new(), running: HashMap::new() }
+    }
+
+    /// `when_ms`, or the next time this camera has no line of yet: lines are told apart by it.
+    pub fn free_time(&self, camera: &str, when_ms: i64) -> i64 {
+        (when_ms..).find(|t| !self.items.iter().any(|e| e.when_ms == *t && e.camera_id == camera)).unwrap_or(when_ms)
+    }
+
+    fn line(&mut self, camera: &str, when_ms: i64) -> Option<&mut HistoryEntry> {
+        self.items.iter_mut().find(|e| e.when_ms == when_ms && e.camera_id == camera)
     }
 
     /// Reads a saved history. Entries it cannot read (from a newer version) are left out.
@@ -173,18 +198,24 @@ impl History {
     /// Empties it; returns the pictures of the entries.
     pub fn clear(&mut self) -> Vec<String> {
         self.dirty = true;
+        self.running.clear();
         self.items.drain(..).filter_map(|e| e.thumbnail).collect()
     }
 
     /// Gives the entry of `when_ms` on this camera its picture. False when it is gone.
     pub fn set_thumbnail(&mut self, camera_id: &str, when_ms: i64, path: &str) -> bool {
-        let Some(e) = self.items.iter_mut().find(|e| e.when_ms == when_ms && e.camera_id == camera_id) else { return false };
+        let Some(e) = self.line(camera_id, when_ms) else { return false };
         e.thumbnail = Some(path.to_string());
         self.dirty = true;
         true
     }
     pub fn push(&mut self, e: HistoryEntry) {
         self.dirty = true;
+        // (a ring is a moment, and may come during an alert)
+        if e.types != [AlertType::DoorbellRing] {
+            self.set_end(&e.camera_id, e.when_ms);
+            self.running.insert(e.camera_id.clone(), e.when_ms);
+        }
         self.items.push_front(e);
         while self.items.len() > self.cap {
             self.items.pop_back();
@@ -199,21 +230,21 @@ impl History {
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
-    /// Updates the outcome of the newest entry for a camera (e.g. ringing -> answered).
-    pub fn set_latest_outcome(&mut self, camera_id: &str, outcome: &str) {
-        if let Some(e) = self.items.iter_mut().find(|e| e.camera_id == camera_id) {
+    /// What became of the line of `when_ms` (e.g. ringing -> answered).
+    pub fn set_outcome(&mut self, camera_id: &str, when_ms: i64, outcome: &str) {
+        if let Some(e) = self.line(camera_id, when_ms) {
             e.outcome = outcome.to_string();
             self.dirty = true;
         }
     }
+    /// The camera's running alert is about these too.
     pub fn add_types(&mut self, camera_id: &str, types: &[AlertType]) {
-        if let Some(e) = self.items.iter_mut().find(|e| e.camera_id == camera_id) {
-            for t in types {
-                if !e.types.contains(t) {
-                    e.types.push(*t);
-                    self.dirty = true;
-                }
-            }
+        let Some(when) = self.running.get(camera_id).copied() else { return };
+        let Some(e) = self.line(camera_id, when) else { return };
+        let new: Vec<AlertType> = types.iter().copied().filter(|t| !e.types.contains(t)).collect();
+        if !new.is_empty() {
+            e.types.extend(new);
+            self.dirty = true;
         }
     }
 }
@@ -259,9 +290,56 @@ mod tests {
         }
         assert_eq!(h.len(), 200);
         assert_eq!(h.iter().next().unwrap().when_ms, 249);
-        h.set_latest_outcome("c0", "Answered");
-        assert_eq!(h.iter().find(|e| e.camera_id == "c0").unwrap().outcome, "Answered");
-        assert_eq!(h.iter().filter(|e| e.outcome == "Answered").count(), 1);
+        h.set_outcome("c0", 246, "Answered");
+        h.set_outcome("c0", 1, "gone");
+        assert_eq!(h.iter().filter(|e| e.outcome == "Answered").map(|e| e.when_ms).collect::<Vec<_>>(), [246]);
+    }
+
+    fn entry(when_ms: i64, camera: &str, types: &[AlertType], outcome: &str) -> HistoryEntry {
+        HistoryEntry { when_ms, camera_id: camera.into(), camera_name: String::new(), types: types.to_vec(), outcome: outcome.into(), end_ms: None, thumbnail: None }
+    }
+
+    #[test]
+    fn a_ring_and_an_alert_on_one_camera_keep_apart() {
+        use AlertType::*;
+        let mut h = History::new(9);
+        h.push(entry(10, "door", &[DoorbellRing], RINGING));
+        h.push(entry(20, "door", &[Person], "Shown in its window"));
+        h.set_outcome("door", 10, "Answered");
+        h.push(entry(30, "door", &[DoorbellRing], RINGING));
+        h.add_types("door", &[Person, Package]);
+        h.set_end("door", 40);
+        // the alert is over: what comes now is not part of it
+        assert_eq!((h.free_time("door", 30), h.free_time("door", 25), h.free_time("yard", 30)), (31, 25, 30));
+        h.add_types("door", &[Vehicle]);
+        h.set_end("door", 99);
+        let got: Vec<_> = h.iter().map(|e| (e.when_ms, e.types.clone(), e.outcome.as_str(), e.end_ms)).collect();
+        assert_eq!(got, [(30, vec![DoorbellRing], RINGING, None), (20, vec![Person, Package], "Shown in its window", Some(40)), (10, vec![DoorbellRing], "Answered", None)]);
+    }
+
+    #[test]
+    fn an_alert_cut_off_by_a_restart_stays_as_it_is() {
+        let mut h = History::new(9);
+        h.push(entry(10, "a", &[AlertType::Person], "Window"));
+        let mut h = History::from_json(9, &h.to_json()).unwrap();
+        // the same camera's next alert ends, one that got no line
+        h.set_end("a", 5_000_000);
+        assert_eq!(h.iter().next().unwrap().end_ms, None);
+        // a new one while one runs: that one is over
+        h.push(entry(20, "a", &[AlertType::Person], "Window"));
+        h.push(entry(30, "a", &[AlertType::Person], "Window"));
+        assert_eq!(h.iter().map(|e| e.end_ms).collect::<Vec<_>>(), [None, Some(30), None]);
+    }
+
+    #[test]
+    fn pressed_keys_become_hotkeys() {
+        for t in ["Ctrl+Alt+D", "F9", "Shift+F5", "Win+Ctrl+Space", "Alt+PageDown", "Ctrl+Shift+7"] {
+            let (m, vk) = parse_hotkey(t).unwrap();
+            assert_eq!(format_hotkey(m, vk).as_deref(), Some(t));
+        }
+        assert_eq!(format_hotkey(0, 'D' as u32), None);
+        assert_eq!(format_hotkey(MOD_SHIFT, 'D' as u32), None);
+        assert_eq!(format_hotkey(MOD_CONTROL, 0xAD), None); // a key without a name here
     }
 
     #[test]

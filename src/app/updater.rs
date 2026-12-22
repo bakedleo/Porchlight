@@ -106,6 +106,7 @@ async fn check_inner(pre: bool, bad: &[String], download: bool) -> Result<Update
     }
     std::fs::write(dir.join("verified"), &vs)?;
     log::info!("update {vs} staged in {}", dir.display());
+    tidy(vec![], Some(vs.clone()));
     Ok(UpdateMsg::Ready { version: vs, notes })
 }
 
@@ -151,6 +152,24 @@ pub fn cleanup_old() {
             }
         }
     }
+}
+
+/// Removes downloaded versions that are of no use any more. (On a thread of its own: each is large.)
+/// `staged`: the one just downloaded, which stays, and only it.
+pub fn tidy(bad: Vec<String>, staged: Option<String>) {
+    std::thread::spawn(move || {
+        let kept: Vec<String> = std::fs::read_dir(data_dir().join("update")).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        let gone = match &staged {
+            Some(s) => kept.into_iter().filter(|k| k != s && parse_version(k).is_some()).collect(),
+            None => update::done_with(&current(), &kept, &bad),
+        };
+        for v in gone {
+            match std::fs::remove_dir_all(staging_dir(&v)) {
+                Ok(()) => log::info!("removed the downloaded files of {v}"),
+                Err(e) => log::info!("cannot remove the downloaded files of {v}: {e}"),
+            }
+        }
+    });
 }
 
 /// Swaps in the staged version and starts it. Returns Ok(true) when the new version reported a

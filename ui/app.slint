@@ -2,6 +2,8 @@ import { Button, CheckBox, ComboBox, LineEdit, SpinBox, Slider, Switch, ScrollVi
 
 export struct RuleRow { name: string, enabled: bool, summary: string }
 export struct Check { label: string, checked: bool }
+// a time in a schedule; the minute lists are in steps of five, with the row's own value
+export struct SchedRow { days: [bool], start-h: int, start-m: int, end-h: int, end-m: int, start-minutes: [string], end-minutes: [string], note: string }
 export struct IconTile { name: string, image: image }
 export struct HistoryRow { time: string, day: string, camera: string, camera-id: string, when: string, types: string, outcome: string, thumb: image, has-thumb: bool, first-of-day: bool }
 
@@ -143,6 +145,130 @@ component StatusDot inherits Rectangle {
     background: state == 0 ? Look.ok : (state == 1 ? Look.warn : Look.bad);
 }
 
+// One day of the week in a schedule: a round switch.
+component DayButton inherits Rectangle {
+    in property <string> text;
+    in property <string> day;
+    in property <bool> on;
+    callback toggled();
+    width: 28px;
+    height: 28px;
+    border-radius: 14px;
+    background: root.on ? Palette.accent-background : (day-ta.has-hover ? Look.nav-hover : transparent);
+    border-width: day-fs.has-focus ? 2px : (root.on ? 0px : 1px);
+    border-color: day-fs.has-focus ? Look.text : Look.text-faint;
+    accessible-role: checkbox;
+    accessible-label: root.day;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.toggled(); }
+    day-fs := FocusScope {
+        key-pressed(e) => {
+            if (e.text == " ") { root.toggled(); return accept; }
+            return reject;
+        }
+    }
+    day-ta := TouchArea { clicked => { root.toggled(); } }
+    Text { text: root.text; font-size: 12px; color: root.on ? Palette.accent-foreground : Look.text; horizontal-alignment: center; vertical-alignment: center; }
+}
+
+component TimeBox inherits ComboBox {
+    width: 58px;
+}
+
+// Days and times, one box for each.
+component ScheduleEditor inherits VerticalLayout {
+    in property <[SchedRow]> rows;
+    in property <string> empty-text;
+    in property <bool> need-one;
+    callback day(int, int);
+    // row, which (0 and 1: hour and minute of the start, 2 and 3: of the end), the value
+    callback time(int, int, string);
+    callback add();
+    callback remove(int);
+    property <[string]> hours: ["00", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23"];
+    property <[string]> letters: ["M", "T", "W", "T", "F", "S", "S"];
+    property <[string]> names: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+    spacing: 8px;
+    if root.rows.length == 0: Text { text: root.empty-text; color: Look.text; }
+    for r[i] in root.rows: Rectangle {
+        border-radius: 5px;
+        border-width: 1px;
+        border-color: Look.card-border;
+        background: Look.page;
+        VerticalLayout {
+            padding: 10px;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 3px;
+                for d[k] in r.days: DayButton { text: root.letters[k]; day: root.names[k]; on: d; toggled => { root.day(i, k); } }
+                Rectangle { horizontal-stretch: 1; }
+                if !root.need-one || root.rows.length > 1: Rectangle {
+                    width: 28px;
+                    border-radius: 4px;
+                    background: rm.has-hover ? Look.nav-hover : transparent;
+                    accessible-role: button;
+                    accessible-label: "Remove this time";
+                    accessible-action-default => { root.remove(i); }
+                    Icon { text: "\u{E711}"; font-size: 12px; }
+                    rm := TouchArea { clicked => { root.remove(i); } }
+                }
+            }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 4px;
+                TimeBox { accessible-label: "From hour"; model: root.hours; current-index: r.start-h; selected(v) => { root.time(i, 0, v); } }
+                TimeBox { accessible-label: "From minute"; model: r.start-minutes; current-index: r.start-m; selected(v) => { root.time(i, 1, v); } }
+                Text { text: "to"; color: Look.text; vertical-alignment: center; }
+                TimeBox { accessible-label: "To hour"; model: root.hours; current-index: r.end-h; selected(v) => { root.time(i, 2, v); } }
+                TimeBox { accessible-label: "To minute"; model: r.end-minutes; current-index: r.end-m; selected(v) => { root.time(i, 3, v); } }
+            }
+            if r.note != "": Hint { text: r.note; }
+        }
+    }
+    HorizontalLayout { alignment: start; Button { text: root.rows.length == 0 ? "Set days and times" : "Add another time"; clicked => { root.add(); } } }
+}
+
+// Takes a hotkey by pressing it. The app reads the keys itself (`pressed`), as Windows changes
+// the letter when Ctrl and Alt are held on some keyboards.
+component HotkeyBox inherits HorizontalLayout {
+    in property <string> keys;
+    in property <string> label;
+    callback listening(bool);
+    callback pressed() -> bool;
+    callback off();
+    spacing: 8px;
+    Rectangle {
+        horizontal-stretch: 1;
+        min-width: 90px;
+        height: 32px;
+        border-radius: 4px;
+        background: Look.page;
+        border-width: hk-fs.has-focus ? 2px : 1px;
+        border-color: hk-fs.has-focus ? Look.accent : Look.text-faint;
+        accessible-role: button;
+        accessible-label: root.label + ": " + (root.keys == "" ? "off" : root.keys);
+        accessible-action-default => { hk-fs.focus(); }
+        hk-fs := FocusScope {
+            changed has-focus => { root.listening(self.has-focus); }
+            key-pressed(e) => {
+                if (e.text == Key.Tab || e.text == Key.Backtab) { return reject; }
+                if (e.text == Key.Escape && !e.modifiers.control && !e.modifiers.alt) { self.clear-focus(); return accept; }
+                if ((e.text == Key.Backspace || e.text == Key.Delete) && !e.modifiers.control && !e.modifiers.alt) {
+                    root.off();
+                    self.clear-focus();
+                    return accept;
+                }
+                if (root.pressed()) { self.clear-focus(); }
+                return accept;
+            }
+        }
+        TouchArea { mouse-cursor: pointer; clicked => { hk-fs.focus(); } }
+        Text { x: 10px; width: parent.width - 20px; text: hk-fs.has-focus ? "Press the keys" : (root.keys == "" ? "Off" : root.keys); color: hk-fs.has-focus || root.keys == "" ? Look.text-dim : Look.text; overflow: elide; vertical-alignment: center; }
+    }
+    Button { text: "Off"; enabled: root.keys != ""; clicked => { root.off(); } }
+}
+
 export component SettingsWindow inherits Window {
     changed width => { Look.window-width = self.width; }
     init => { Look.window-width = self.width; }
@@ -180,7 +306,7 @@ export component SettingsWindow inherits Window {
     // the folder as shown, with break points after each backslash so a long path wraps
     in property <string> snapshot-shown;
     in-out property <bool> quiet-on;
-    in-out property <string> quiet-schedule;
+    in property <[SchedRow]> quiet-times;
     in-out property <bool> quiet-doorbell: true;
     in property <string> general-status;
     callback set-autostart(bool);
@@ -202,12 +328,20 @@ export component SettingsWindow inherits Window {
     in-out property <int> r-cooldown: 0;
     in-out property <bool> r-unmuted;
     in-out property <string> r-chime;
-    in-out property <string> r-schedule;
-    in property <string> r-error;
+    in property <[SchedRow]> r-times;
+    // about the rule: why it is not saved, or what its test does
+    in property <string> r-status;
+    in property <bool> r-bad;
     callback select-rule(int);
     callback toggle-rule-camera(int);
     callback toggle-rule-type(int);
-    callback apply-rule();
+    callback save-rule();
+    callback test-rule();
+    // schedules: whose (0 the rule's, 1 the quiet hours'), row, ...
+    callback sched-day(int, int, int);
+    callback sched-time(int, int, int, string);
+    callback sched-add(int);
+    callback sched-remove(int, int);
     callback add-rule();
     callback delete-rule();
     callback move-rule(int);
@@ -255,11 +389,14 @@ export component SettingsWindow inherits Window {
     callback save-doorbell();
 
     // hotkeys
-    in-out property <string> hk-dismiss;
-    in-out property <string> hk-snooze;
-    in-out property <string> hk-answer;
+    in property <string> hk-dismiss;
+    in property <string> hk-snooze;
+    in property <string> hk-answer;
     in property <string> hk-status;
-    callback save-hotkeys();
+    // which one (0 to 2, as above)
+    callback hotkey-listening(bool);
+    callback hotkey-pressed(int) -> bool;
+    callback hotkey-off(int);
 
     // updates
     in-out property <int> update-mode;
@@ -323,6 +460,11 @@ export component SettingsWindow inherits Window {
                 NavItem { icon: "\u{E895}"; text: "Updates"; selected: root.page == 6; clicked => { root.page = 6; } }
                 NavItem { icon: "\u{E946}"; text: "About"; selected: root.page == 7; clicked => { root.page = 7; } }
                 Rectangle {}
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    Hint { text: root.page == 0 ? "The connection changes when you press Save and connect." : "Changes are saved as you make them."; color: Look.text-faint; }
+                }
             }
         }
 
@@ -479,12 +621,28 @@ export component SettingsWindow inherits Window {
                         control-width: 120px;
                         Switch { checked <=> root.quiet-on; toggled => { root.save-general(); } }
                     }
-                    if root.quiet-on: SettingCard {
-                        icon: "\u{E823}";
-                        title: "When";
-                        description: "e.g. daily 23:00-07:00  or  Mon-Fri 22:00-06:30; weekends 00:00-09:00";
-                        control-width: 300px; fill: true;
-                        LineEdit { text <=> root.quiet-schedule; placeholder-text: "daily 23:00-07:00"; edited => { } accepted => { root.save-general(); } }
+                    if root.quiet-on: Card {
+                        HorizontalLayout {
+                            padding: 18px;
+                            padding-top: 14px;
+                            padding-bottom: 14px;
+                            spacing: 16px;
+                            VerticalLayout { alignment: start; padding-top: 2px; Icon { text: "\u{E823}"; width: 20px; font-size: 18px; } }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 8px;
+                                Text { text: "When"; color: Look.text; font-size: 14px; }
+                                ScheduleEditor {
+                                    rows: root.quiet-times;
+                                    need-one: true;
+                                    day(i, d) => { root.sched-day(1, i, d); }
+                                    time(i, p, v) => { root.sched-time(1, i, p, v); }
+                                    add => { root.sched-add(1); }
+                                    remove(i) => { root.sched-remove(1, i); }
+                                }
+                                if root.general-status != "": Text { text: root.general-status; color: Look.bad; wrap: word-wrap; }
+                            }
+                        }
                     }
                     if root.quiet-on: SettingCard {
                         icon: "\u{E717}";
@@ -493,8 +651,6 @@ export component SettingsWindow inherits Window {
                         control-width: 120px;
                         Switch { checked <=> root.quiet-doorbell; toggled => { root.save-general(); } }
                     }
-                    if root.quiet-on: HorizontalLayout { alignment: start; Button { text: "Save quiet hours"; primary: true; clicked => { root.save-general(); } } }
-                    Hint { text: root.general-status; color: Look.text; }
                 }
             }
 
@@ -543,7 +699,11 @@ export component SettingsWindow inherits Window {
                         Button { text: "Down"; enabled: root.rule-index >= 0 && root.rule-index < root.rules.length - 1; clicked => { root.move-rule(1); } }
                     }
                 }
-                if root.rule-index >= 0: rsv := ScrollView {
+                if root.rule-index >= 0: VerticalLayout {
+                  horizontal-stretch: 1;
+                  spacing: 8px;
+                  rsv := ScrollView {
+                    vertical-stretch: 1;
                     content-width: self.visible-width;
                     content-height: rsv-body.preferred-height;
                     rsv-body := VerticalLayout {
@@ -558,8 +718,9 @@ export component SettingsWindow inherits Window {
                                 spacing: 10px;
                                 HorizontalLayout {
                                     spacing: 12px;
-                                    LineEdit { text <=> root.r-name; placeholder-text: "Rule name"; }
-                                    Switch { checked <=> root.r-enabled; }
+                                    LineEdit { text <=> root.r-name; placeholder-text: "Rule name"; edited => { root.save-rule(); } }
+                                    Switch { accessible-label: "Rule on"; checked <=> root.r-enabled; toggled => { root.save-rule(); } }
+                                    Button { text: "Test"; clicked => { root.test-rule(); } }
                                 }
                             }
                         }
@@ -568,7 +729,7 @@ export component SettingsWindow inherits Window {
                                 padding: 16px;
                                 spacing: 6px;
                                 SectionTitle { text: "Cameras"; }
-                                CheckBox { text: "All cameras"; checked <=> root.r-all-cameras; }
+                                CheckBox { text: "All cameras"; checked <=> root.r-all-cameras; toggled => { root.save-rule(); } }
                                 if !root.r-all-cameras: GridLayout {
                                     spacing: 2px;
                                     for c[i] in root.r-cameras: CheckBox { row: i / 2; col: mod(i, 2); text: c.label; checked: c.checked; toggled => { root.toggle-rule-camera(i); } }
@@ -597,29 +758,43 @@ export component SettingsWindow inherits Window {
                                 padding: 16px;
                                 spacing: 10px;
                                 SectionTitle { text: "What happens"; }
-                                FieldRow { label: "Action"; ComboBox { model: ["Open the camera window", "Doorbell call", "Notification only", "Ignore"]; current-index <=> root.r-action; } }
-                                FieldRow { label: "Stay open (s)"; SpinBox { minimum: 0; maximum: 300; value <=> root.r-linger; } }
+                                FieldRow { label: "Action"; ComboBox { model: ["Open the camera window", "Doorbell call", "Notification only", "Ignore"]; current-index <=> root.r-action; selected => { root.save-rule(); } } }
+                                FieldRow { label: "Stay open (s)"; SpinBox { minimum: 1; maximum: 300; value <=> root.r-linger; edited => { root.save-rule(); } } }
                                 Hint { text: "After the camera goes quiet: how long a window the alert opened stays, and how long the red alert bar stays on a window that was already open."; }
-                                FieldRow { label: "At most (s)"; SpinBox { minimum: 10; maximum: 3600; value <=> root.r-max; } }
-                                FieldRow { label: "Cooldown (s)"; SpinBox { minimum: 0; maximum: 3600; value <=> root.r-cooldown; } }
+                                FieldRow { label: "At most (s)"; SpinBox { minimum: 10; maximum: 3600; value <=> root.r-max; edited => { root.save-rule(); } } }
+                                FieldRow { label: "Cooldown (s)"; SpinBox { minimum: 0; maximum: 3600; value <=> root.r-cooldown; edited => { root.save-rule(); } } }
                                 Hint { text: "After an alert window closes, the same camera opens no new window for this long."; }
-                                CheckBox { text: "Start with sound on"; checked <=> root.r-unmuted; }
+                                CheckBox { text: "Start with sound on"; checked <=> root.r-unmuted; toggled => { root.save-rule(); } }
                                 FieldRow {
                                     label: "Chime";
-                                    LineEdit { text <=> root.r-chime; placeholder-text: "none"; }
+                                    LineEdit { min-width: 60px; text <=> root.r-chime; placeholder-text: "none"; edited => { root.save-rule(); } }
                                     Button { text: "Browse"; clicked => { root.browse-chime(); } }
                                 }
-                                FieldRow { label: "Schedule"; LineEdit { text <=> root.r-schedule; placeholder-text: "always"; } }
-                                Hint { text: "Examples: always  ·  Mon-Fri 22:00-06:00  ·  weekends 08:00-20:00; Wed 12:00-13:00"; }
                             }
                         }
-                        HorizontalLayout {
-                            alignment: start;
-                            spacing: 12px;
-                            Button { text: "Apply"; primary: true; clicked => { root.apply-rule(); } }
-                            Text { text: root.r-error; color: root.r-error == "Saved." ? Look.ok : Look.bad; wrap: word-wrap; vertical-alignment: center; }
+                        Card {
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 8px;
+                                SectionTitle { text: "When"; }
+                                ScheduleEditor {
+                                    rows: root.r-times;
+                                    empty-text: "Always";
+                                    day(i, d) => { root.sched-day(0, i, d); }
+                                    time(i, p, v) => { root.sched-time(0, i, p, v); }
+                                    add => { root.sched-add(0); }
+                                    remove(i) => { root.sched-remove(0, i); }
+                                }
+                            }
                         }
                     }
+                  }
+                  // (below the editor: nothing moves under the mouse when it comes or goes)
+                  if root.r-status != "": HorizontalLayout {
+                      padding-left: 12px;
+                      padding-right: 14px;
+                      Text { text: root.r-status; color: root.r-bad ? Look.bad : Look.text; wrap: word-wrap; }
+                  }
                 }
             }
 
@@ -807,7 +982,7 @@ export component SettingsWindow inherits Window {
                         control-width: 260px; fill: true;
                         HorizontalLayout {
                             spacing: 10px;
-                            Slider { horizontal-stretch: 1; min-width: 100px; minimum: 0; maximum: 100; value: root.ring-volume; changed(v) => { root.ring-volume = v; } }
+                            Slider { horizontal-stretch: 1; min-width: 100px; minimum: 0; maximum: 100; value: root.ring-volume; changed(v) => { root.ring-volume = v; root.save-doorbell(); } }
                             Text { text: root.ring-volume; width: 32px; color: Look.text; vertical-alignment: center; horizontal-alignment: right; }
                         }
                     }
@@ -815,20 +990,20 @@ export component SettingsWindow inherits Window {
                         icon: "\u{E8EE}";
                         title: "Repeat the ring until answered";
                         control-width: 120px;
-                        Switch { checked <=> root.ring-repeat; }
+                        Switch { checked <=> root.ring-repeat; toggled => { root.save-doorbell(); } }
                     }
                     SettingCard {
                         icon: "\u{E916}";
                         title: "Ring for";
                         description: "Seconds before an unanswered ring stops";
                         control-width: 160px; fill: true;
-                        SpinBox { minimum: 5; maximum: 120; value <=> root.ring-timeout; }
+                        SpinBox { minimum: 5; maximum: 120; value <=> root.ring-timeout; edited => { root.save-doorbell(); } }
                     }
                     SettingCard {
                         icon: "\u{E7C4}";
                         title: "Bring the ringing window to the front";
                         control-width: 120px;
-                        Switch { checked <=> root.bring-to-front; }
+                        Switch { checked <=> root.bring-to-front; toggled => { root.save-doorbell(); } }
                     }
                     Rectangle { height: 10px; }
                     SectionTitle { text: "Talk"; }
@@ -836,28 +1011,28 @@ export component SettingsWindow inherits Window {
                         icon: "\u{E720}";
                         title: "Microphone";
                         control-width: 300px; fill: true;
-                        ComboBox { model: root.mic-devices; current-index <=> root.mic-index; }
+                        ComboBox { model: root.mic-devices; current-index <=> root.mic-index; selected => { root.save-doorbell(); } }
                     }
                     SettingCard {
                         icon: "\u{E7F5}";
                         title: "Speaker";
                         description: "For camera windows and the ring";
                         control-width: 300px; fill: true;
-                        ComboBox { model: root.speaker-devices; current-index <=> root.speaker-index; }
+                        ComboBox { model: root.speaker-devices; current-index <=> root.speaker-index; selected => { root.save-doorbell(); } }
                     }
                     SettingCard {
                         icon: "\u{E8BD}";
                         title: "Talk mode";
                         description: root.talk-mode == 0 ? "Your mic is live while the call is open" : "Hold the Talk button (or Space) to speak";
                         control-width: 300px; fill: true;
-                        ComboBox { model: ["Open mic (echo cancelling)", "Push to talk"]; current-index <=> root.talk-mode; }
+                        ComboBox { model: ["Open mic (echo cancelling)", "Push to talk"]; current-index <=> root.talk-mode; selected => { root.save-doorbell(); } }
                     }
                     SettingCard {
                         icon: "\u{E778}";
                         title: "Close the window when I hang up";
                         description: "Only a window the ring opened; windows you opened stay";
                         control-width: 120px;
-                        Switch { checked <=> root.close-on-hangup; }
+                        Switch { checked <=> root.close-on-hangup; toggled => { root.save-doorbell(); } }
                     }
                     SettingCard {
                         icon: "\u{E720}";
@@ -879,8 +1054,6 @@ export component SettingsWindow inherits Window {
                             Button { text: root.mic-testing ? "Stop" : "Test"; clicked => { root.test-mic(); } }
                         }
                     }
-                    Rectangle { height: 4px; }
-                    HorizontalLayout { alignment: start; Button { text: "Save"; primary: true; clicked => { root.save-doorbell(); } } }
                 }
             }
 
@@ -898,18 +1071,13 @@ export component SettingsWindow inherits Window {
                     spacing: 6px;
                     alignment: start;
                     PageTitle { text: "Hotkeys"; }
-                    Hint { text: "Work from any app. Write them like Ctrl+Alt+D; leave a box empty to turn that hotkey off."; }
+                    Hint { text: "Work from any app. Click a box and press the keys you want, such as Ctrl+Alt+D. Esc leaves it as it was."; }
                     Rectangle { height: 6px; }
-                    SettingCard { icon: "\u{E894}"; title: "Close alert windows"; control-width: 220px; fill: true; LineEdit { text <=> root.hk-dismiss; placeholder-text: "off"; } }
-                    SettingCard { icon: "\u{E708}"; title: "Snooze or resume alerts"; control-width: 220px; fill: true; LineEdit { text <=> root.hk-snooze; placeholder-text: "off"; } }
-                    SettingCard { icon: "\u{E717}"; title: "Answer or hang up the doorbell"; control-width: 220px; fill: true; LineEdit { text <=> root.hk-answer; placeholder-text: "off"; } }
+                    SettingCard { icon: "\u{E894}"; title: "Close alert windows"; control-width: 280px; fill: true; HotkeyBox { label: "Close alert windows"; keys: root.hk-dismiss; listening(on) => { root.hotkey-listening(on); } pressed => { return root.hotkey-pressed(0); } off => { root.hotkey-off(0); } } }
+                    SettingCard { icon: "\u{E708}"; title: "Snooze or resume alerts"; control-width: 280px; fill: true; HotkeyBox { label: "Snooze or resume alerts"; keys: root.hk-snooze; listening(on) => { root.hotkey-listening(on); } pressed => { return root.hotkey-pressed(1); } off => { root.hotkey-off(1); } } }
+                    SettingCard { icon: "\u{E717}"; title: "Answer or hang up the doorbell"; control-width: 280px; fill: true; HotkeyBox { label: "Answer or hang up the doorbell"; keys: root.hk-answer; listening(on) => { root.hotkey-listening(on); } pressed => { return root.hotkey-pressed(2); } off => { root.hotkey-off(2); } } }
                     Rectangle { height: 4px; }
-                    HorizontalLayout {
-                        alignment: start;
-                        spacing: 12px;
-                        Button { text: "Save"; primary: true; clicked => { root.save-hotkeys(); } }
-                        Text { text: root.hk-status; wrap: word-wrap; color: Look.text-dim; vertical-alignment: center; }
-                    }
+                    Text { text: root.hk-status; wrap: word-wrap; color: Look.text-dim; }
                     Rectangle { height: 10px; }
                     SectionTitle { text: "In a camera window"; }
                     Card {

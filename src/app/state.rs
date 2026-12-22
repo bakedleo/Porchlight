@@ -18,9 +18,10 @@ use porchlight::core::lifecycle::{PopupLife, Tick};
 use porchlight::core::misc::{parse_hotkey, History, HistoryEntry, MISSED, RINGING};
 use porchlight::core::model::{AlertType, Camera, ProtectEvent};
 use porchlight::core::placement::{self, MoveOutcome, PopupSlot, Rect};
-use porchlight::core::rules::{match_rule, Action, Rule, StreamQuality};
+use porchlight::core::rules::{match_rule, Action, Rule, ScheduleWindow, StreamQuality};
 use porchlight::core::settings::{Settings, UpdateChannel, UpdateMode};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use porchlight::core::snooze::{self, FOREVER};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -43,19 +44,12 @@ pub const HK_DISMISS: i32 = 3;
 pub const HK_SNOOZE: i32 = 4;
 pub const HK_ANSWER: i32 = 5;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Snooze {
-    Off,
-    Until(u64),
-    Forever,
-}
-
 pub struct Ring {
     pub view: u64,
     pub camera: String,
-    #[allow(dead_code)]
-    pub sound: Option<Sound>,
     pub until: u64,
+    /// Its line in the history (its time).
+    pub line: i64,
 }
 
 #[derive(Default)]
@@ -96,12 +90,15 @@ pub struct App {
     pub stack: Vec<u64>,
     /// What the running alert of each camera is for.
     alerts: AlertRuns,
+    /// Cameras whose window was closed during the alert that still runs: it does not open again.
+    closed: HashSet<String>,
     /// (camera, rule name) -> when the rule may alert for it again.
     cooldown: HashMap<(String, String), u64>,
-    pub snooze: Snooze,
     pub history: History,
     next_history_save: u64,
-    pub ring: Option<Ring>,
+    /// Doorbells ringing now, and the sound of the latest.
+    pub rings: Vec<Ring>,
+    ring_sound: Option<Sound>,
     pub talk: Option<(u64, Mic)>,
     pub mic_test: Option<Mic>,
     pub sound: Option<Sound>,
@@ -128,11 +125,18 @@ pub struct App {
     after_update_signalled: bool,
     pub rule_cams: Vec<(String, String, bool)>,
     pub rule_types: Vec<(AlertType, bool)>,
+    /// The schedules in the editors: of the rule, and of the quiet hours.
+    pub rule_times: Vec<ScheduleWindow>,
+    pub quiet_times: Vec<ScheduleWindow>,
+    /// The hotkeys are off while a new one is pressed in Settings.
+    pub hotkeys_off: bool,
+    /// The cameras in the history's filter list, after "All cameras".
+    pub filter_cams: std::cell::RefCell<Vec<String>>,
     pub demo: Option<crate::app::demo::Demo>,
     pub mic_devices: Vec<audio::Device>,
     pub speaker_devices: Vec<audio::Device>,
-    /// Camera window whose right-click menu is open.
-    menu_view: Option<u64>,
+    /// Settings changed and are written then (typing and sliders change them many times a second).
+    save_at: Option<u64>,
     fly_thumbs: HashMap<String, (std::rc::Rc<flyout::Thumb>, u64)>,
     /// The Settings and history windows have the current theme on their title bars.
     pub styled: std::cell::Cell<bool>,
@@ -148,7 +152,7 @@ fn local_week_minute() -> (u8, u16) {
 impl App {
     pub fn new(rt: Arc<tokio::runtime::Runtime>, args: Args) -> App {
         let settings_path = sys::config_dir().join(if args.demo { "settings-demo.json" } else { "settings.json" });
-        let settings = match std::fs::read_to_string(&settings_path) {
+        let mut settings = match std::fs::read_to_string(&settings_path) {
             Ok(s) => Settings::from_json(&s).unwrap_or_else(|e| {
                 log::warn!("settings.json unreadable ({e}); keeping a copy and starting fresh");
                 let _ = std::fs::copy(&settings_path, settings_path.with_extension("broken.json"));
@@ -156,12 +160,14 @@ impl App {
             }),
             Err(_) => Settings::default(),
         };
+        settings.snooze.expire(now_ms()); // ran out while Porchlight was closed
         let to_ui: Arc<dyn Fn(ToUi) + Send + Sync> = Arc::new(|m| post(Cmd::Client(m)));
         theme::set_appearance(&settings.appearance);
         tray::icon_changed();
         let demo = args.demo;
         if !demo {
             crate::app::shortcuts::sync(theme::icon());
+            updater::tidy(settings.updates.bad_versions.clone(), None);
         }
         let cfg = if demo { ConnConfig::default() } else { conn_config(&settings) };
         let client = Client::start(rt.clone(), cfg, to_ui);
@@ -186,11 +192,12 @@ impl App {
             cam_views: HashMap::new(),
             stack: vec![],
             alerts: AlertRuns::default(),
+            closed: HashSet::new(),
             cooldown: HashMap::new(),
-            snooze: Snooze::Off,
             history: if demo { History::new(HISTORY_MAX) } else { load_history() },
             next_history_save: 0,
-            ring: None,
+            rings: vec![],
+            ring_sound: None,
             talk: None,
             mic_test: None,
             sound: None,
@@ -206,10 +213,14 @@ impl App {
             after_update_signalled: false,
             rule_cams: vec![],
             rule_types: vec![],
+            rule_times: vec![],
+            quiet_times: vec![],
+            hotkeys_off: false,
+            filter_cams: Default::default(),
             demo: None,
             mic_devices: vec![],
             speaker_devices: vec![],
-            menu_view: None,
+            save_at: None,
             fly_thumbs: HashMap::new(),
             styled: std::cell::Cell::new(true),
             fly_fetching: Default::default(),
@@ -225,7 +236,13 @@ impl App {
         app
     }
 
-    pub fn save(&self) {
+    /// Writes the settings a moment from now.
+    pub fn save_soon(&mut self) {
+        self.save_at.get_or_insert(mono_ms() + 500);
+    }
+
+    pub fn save(&mut self) {
+        self.save_at = None;
         let tmp = self.settings_path.with_extension("json.tmp");
         if std::fs::write(&tmp, self.settings.to_json()).is_ok() {
             let _ = std::fs::rename(&tmp, &self.settings_path);
@@ -246,13 +263,14 @@ impl App {
     }
 
     pub fn apply_hotkeys(&mut self) {
+        self.hotkeys_off = false;
         let hk = &self.settings.hotkeys;
         let mut keys = vec![];
         let mut bad = vec![];
         for (id, text, label) in [
-            (HK_DISMISS, &hk.dismiss, "Dismiss"),
-            (HK_SNOOZE, &hk.snooze, "Snooze"),
-            (HK_ANSWER, &hk.answer, "Answer"),
+            (HK_DISMISS, &hk.dismiss, "Close alert windows"),
+            (HK_SNOOZE, &hk.snooze, "Snooze or resume"),
+            (HK_ANSWER, &hk.answer, "Answer or hang up"),
         ] {
             if text.trim().is_empty() {
                 continue;
@@ -265,7 +283,11 @@ impl App {
         let failed = tray::set_hotkeys(&keys.iter().map(|(i, m, v, _)| (*i, *m, *v)).collect::<Vec<_>>());
         for (id, _, _, label) in &keys {
             if failed.contains(id) {
-                bad.push(format!("{label}: already used by another app"));
+                let twin = keys.iter().find(|k| k.0 != *id && !failed.contains(&k.0) && keys.iter().any(|me| me.0 == *id && (me.1, me.2) == (k.1, k.2)));
+                bad.push(match twin {
+                    Some(k) => format!("{label}: the same keys as {}", k.3),
+                    None => format!("{label}: already used by another app"),
+                });
             }
         }
         self.hotkey_status = if bad.is_empty() { "Hotkeys are active.".into() } else { bad.join("\n") };
@@ -322,7 +344,7 @@ impl App {
                     log::warn!("clipboard: {e:#}");
                 }
             }
-            Cmd::Moved { view, slot } => self.on_moved(view, slot),
+            Cmd::Moved { view, slot, resized } => self.on_moved(view, slot, resized),
             Cmd::TrayMenu | Cmd::TrayClick => self.toggle_flyout(),
             Cmd::ThemeChanged => {
                 if theme::refresh() {
@@ -337,6 +359,9 @@ impl App {
                 }
             }
             Cmd::Menu(id) => self.on_menu(id),
+            Cmd::ViewPick { view, id } => self.on_view_menu(view, id),
+            Cmd::CamPick { camera, id } => self.on_cam_menu(&camera, id),
+            Cmd::MenuClosed => flyout::menu_closed(),
             Cmd::Hotkey(id) => self.on_hotkey(id),
             Cmd::Resumed => {
                 log::info!("resumed from sleep: reconnecting");
@@ -407,10 +432,7 @@ impl App {
                 if s == ConnStatus::NotConfigured && self.status != ConnStatus::NotConfigured && !self.args.demo {
                     // first start: show settings
                 }
-                let tip = match self.snooze {
-                    Snooze::Off => tip,
-                    _ => format!("{tip} - alerts snoozed"),
-                };
+                let tip = if self.settings.snooze.all.is_some() { format!("{tip} - alerts snoozed") } else { tip };
                 tray::set_status(st, &tip);
                 let connected = matches!(s, ConnStatus::Connected { .. });
                 self.status = s;
@@ -496,6 +518,7 @@ impl App {
     /// What the camera's alert was for is gone: its window starts the countdown.
     fn alert_over(&mut self, camera: &str) {
         self.history.set_end(camera, now_ms());
+        self.closed.remove(camera);
         let Some(&id) = self.cam_views.get(camera) else { return };
         let now = mono_ms();
         self.with_view(id, |v| {
@@ -574,12 +597,17 @@ impl App {
         }
     }
 
-    fn snoozed(&self) -> bool {
-        match self.snooze {
-            Snooze::Off => false,
-            Snooze::Forever => true,
-            Snooze::Until(t) => mono_ms() < t,
+    /// Its folder in few words, for messages.
+    fn snap_dir_name(&self) -> String {
+        let d = self.snap_dir();
+        if self.settings.snapshot_dir.trim().is_empty() {
+            return "Pictures\\Porchlight".into();
         }
+        d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| d.display().to_string())
+    }
+
+    fn snoozed(&self, camera: &str) -> bool {
+        self.settings.snooze.active(camera, now_ms())
     }
 
     /// `types` are there on `camera` now. A ring is an alert of its own (`ring`), beside a running one.
@@ -598,8 +626,12 @@ impl App {
             self.log_alert(camera, &shown, ring, "Shown in its window");
             return;
         }
+        if !ring && self.closed.contains(camera) {
+            self.log_alert(camera, &shown, ring, "Window");
+            return;
+        }
         let name = self.camera_name(camera);
-        if self.snoozed() {
+        if self.snoozed(camera) {
             self.log_alert(camera, &shown, ring, "Snoozed");
             return;
         }
@@ -1080,9 +1112,13 @@ impl App {
         };
         if self.cam_views.get(&camera) == Some(&id) {
             self.cam_views.remove(&camera);
+            if self.alerts.is_running(&camera) {
+                self.closed.insert(camera.clone());
+            }
         }
-        if self.ring.as_ref().map(|r| r.view == id).unwrap_or(false) {
-            self.ring = None;
+        if let Some(r) = self.end_ring(id) {
+            self.history.set_outcome(&r.camera, r.line, "Ignored");
+            self.refresh_history();
         }
         if self.talk.as_ref().map(|t| t.0 == id).unwrap_or(false) {
             self.talk = None;
@@ -1287,7 +1323,7 @@ impl App {
         }
     }
 
-    /// Saves the camera window's picture to Pictures\Porchlight and copies it.
+    /// Saves the camera window's picture to the snapshots folder and copies it.
     fn snapshot_view(&mut self, id: u64) {
         let dir = self.snap_dir();
         let r = self.with_view(id, |v| {
@@ -1298,7 +1334,8 @@ impl App {
             Some(Ok(path)) => {
                 log::info!("snapshot saved: {}", path.display());
                 crate::app::surface::copy_picture_async(path);
-                self.with_view(id, |v| v.show_toast("Snapshot saved to Pictures\\Porchlight and copied", 2500));
+                let text = format!("Snapshot saved to {} and copied", self.snap_dir_name());
+                self.with_view(id, |v| v.show_toast(&text, 2500));
             }
             Some(Err(e)) => {
                 self.with_view(id, |v| v.show_toast(&format!("No snapshot: {e}"), 2500));
@@ -1337,10 +1374,10 @@ impl App {
                 MenuItem::Sep,
                 it(M_VIEW + 9, "Close\tCtrl+W", false),
             ];
-            self.menu_view = Some(id);
-            tray::show_menu(items);
+            tray::show_menu(items, move |n| Cmd::ViewPick { view: id, id: n - M_VIEW });
             return;
         }
+        let camera = self.with_view(id, |v| v.camera_id.clone()).unwrap_or_default();
         let items = vec![
             it(M_VIEW, "Take snapshot\tS", false),
             it(M_VIEW + 1, "Full screen\tF", fs),
@@ -1353,14 +1390,37 @@ impl App {
             it(M_VIEW + 7, "Open in UniFi Protect", false),
             it(M_VIEW + 8, "Open snapshots folder", false),
             MenuItem::Sep,
+            self.snooze_items(&camera, M_VIEW + 30),
+            MenuItem::Sep,
             it(M_VIEW + 9, "Close\tCtrl+W", false),
         ];
-        self.menu_view = Some(id);
-        tray::show_menu(items);
+        tray::show_menu(items, move |n| Cmd::ViewPick { view: id, id: n - M_VIEW });
     }
 
-    fn on_view_menu(&mut self, n: u32) {
-        let Some(id) = self.menu_view.take() else { return };
+    /// The snooze choices of one camera's menu; ids from `base`: 0 to 2 snooze, 3 resumes.
+    fn snooze_items(&self, camera: &str, base: u32) -> MenuItem {
+        let item = |id: u32, text: &str| MenuItem::Item { id: base + id, text: text.into(), enabled: true, checked: false, bold: false };
+        match self.settings.snooze.camera(camera, now_ms()) {
+            Some(_) => item(3, "Resume its alerts"),
+            None => MenuItem::Sub { text: "Snooze its alerts".into(), items: vec![item(0, "15 minutes"), item(1, "1 hour"), item(2, "Until I resume")] },
+        }
+    }
+
+    /// Snoozes (or resumes) the alerts of one camera, as chosen in its menu.
+    fn snooze_camera(&mut self, camera: &str, choice: u32) {
+        let (until, text) = match choice {
+            0 => (Some(now_ms() + 15 * 60_000), "Its alerts are snoozed for 15 minutes"),
+            1 => (Some(now_ms() + 60 * 60_000), "Its alerts are snoozed for 1 hour"),
+            2 => (Some(FOREVER), "Its alerts are snoozed until you resume them"),
+            3 => (None, "Its alerts are back"),
+            _ => return,
+        };
+        self.settings.snooze.set_camera(camera, until);
+        self.save();
+        self.toast_on(camera, text, 2500);
+    }
+
+    fn on_view_menu(&mut self, id: u64, n: u32) {
         let btn = match n {
             0 => Btn::Snapshot,
             1 => Btn::FullScreen,
@@ -1385,6 +1445,12 @@ impl App {
                 }
                 return;
             }
+            30..=33 => {
+                if let Some(cam) = self.with_view(id, |v| v.camera_id.clone()) {
+                    self.snooze_camera(&cam, n - 30);
+                }
+                return;
+            }
             _ => return,
         };
         self.on_button(id, btn);
@@ -1392,13 +1458,13 @@ impl App {
 
     /// The user moved or resized a window. Moving takes it out of the stack (it stays where it
     /// was put); resizing keeps that size until it closes. Either way it is kept open.
-    fn on_moved(&mut self, id: u64, slot: Option<usize>) {
+    fn on_moved(&mut self, id: u64, slot: Option<usize>, resized: bool) {
         let Some((before, after, fs, floating)) = self.with_view(id, |v| (v.placed, v.rect(), v.fullscreen.is_some(), v.floating)) else { return };
         if fs {
             return;
         }
         let tol = (6.0 * sys::scale_at(after)) as i32;
-        let outcome = placement::classify_move(before, after, tol);
+        let outcome = placement::classify_move(placement::drag_start(before, after, resized), after, tol);
         if outcome == MoveOutcome::Unchanged {
             return;
         }
@@ -1465,7 +1531,7 @@ impl App {
             }
             Action::Call => {}
         }
-        if self.snoozed() {
+        if self.snoozed(camera) {
             self.add_history(camera, &[AlertType::DoorbellRing], "Missed (snoozed)");
             return;
         }
@@ -1473,24 +1539,36 @@ impl App {
             self.add_history(camera, &[AlertType::DoorbellRing], "Missed (quiet hours)");
             return;
         }
-        // the doorbell's window is open: it becomes the call; else a window opens for it
-        let id = match self.cam_views.get(camera).copied() {
-            Some(id) => {
-                let busy = self.with_view(id, |v| v.call.is_some()).unwrap_or(false);
-                if busy {
-                    return;
-                }
-                id
-            }
-            None => {
-                let Some(id) = self.open_temp(camera, true, rule.linger_s, 0, false, &[AlertType::DoorbellRing]) else {
-                    self.add_history(camera, &[AlertType::DoorbellRing], "Missed (no room)");
-                    return;
-                };
-                self.with_view(id, |v| v.ring_opened = true);
-                id
-            }
-        };
+        if self.in_call(camera) {
+            return;
+        }
+        if self.ring_window(camera, &rule).is_none() {
+            self.add_history(camera, &[AlertType::DoorbellRing], "Missed (no room)");
+            return;
+        }
+        let line = self.add_history(camera, &[AlertType::DoorbellRing], RINGING);
+        self.start_ring(camera, &rule, line);
+    }
+
+    /// The camera's window rings, or is on a call.
+    fn in_call(&self, camera: &str) -> bool {
+        self.cam_views.get(camera).and_then(|&id| self.with_view(id, |v| v.call.is_some())).unwrap_or(false)
+    }
+
+    /// The window for a call: the camera's when it is open, else a new one, if there is room.
+    fn ring_window(&mut self, camera: &str, rule: &Rule) -> Option<u64> {
+        if let Some(&id) = self.cam_views.get(camera) {
+            return Some(id);
+        }
+        let id = self.open_temp(camera, true, rule.linger_s, 0, false, &[AlertType::DoorbellRing])?;
+        self.with_view(id, |v| v.ring_opened = true);
+        Some(id)
+    }
+
+    /// Makes the camera's window a ringing call. `line`: its line in the history.
+    fn start_ring(&mut self, camera: &str, rule: &Rule, line: i64) {
+        let now = mono_ms();
+        let Some(&id) = self.cam_views.get(camera) else { return };
         self.with_view(id, |v| {
             v.call = Some(CallState::Ringing { since: now });
             v.chips = vec![AlertType::DoorbellRing];
@@ -1499,11 +1577,10 @@ impl App {
         });
         let db = &self.settings.doorbell;
         let path = if db.ring_sound.is_empty() { audio::builtin_sound(true).display().to_string() } else { db.ring_sound.clone() };
-        let sound = audio::play_sound(&path, db.ring_volume, db.repeat_until_answered, &audio::mpv_device_name(&db.speaker_device))
+        self.ring_sound = audio::play_sound(&path, db.ring_volume, db.repeat_until_answered, &audio::mpv_device_name(&db.speaker_device))
             .map_err(|e| log::warn!("ring sound: {e:#}"))
             .ok();
-        self.ring = Some(Ring { view: id, camera: camera.to_string(), sound, until: now + db.ring_timeout_s.max(5) as u64 * 1000 });
-        self.add_history(camera, &[AlertType::DoorbellRing], RINGING);
+        self.rings.push(Ring { view: id, camera: camera.to_string(), until: now + db.ring_timeout_s.max(5) as u64 * 1000, line });
         if self.settings.doorbell.bring_to_front {
             self.with_view(id, |v| unsafe {
                 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -1512,30 +1589,41 @@ impl App {
         }
     }
 
-    fn end_ring(&mut self, id: u64) -> Option<String> {
-        if self.ring.as_ref().map(|r| r.view == id).unwrap_or(false) {
-            let r = self.ring.take().unwrap();
-            return Some(r.camera);
+    /// This window rings no more. The sound goes with the last one.
+    fn end_ring(&mut self, id: u64) -> Option<Ring> {
+        let r = self.rings.remove(self.rings.iter().position(|r| r.view == id)?);
+        if self.rings.is_empty() {
+            self.ring_sound = None;
         }
-        None
+        Some(r)
     }
 
     fn answer(&mut self, id: u64) {
         let now = mono_ms();
-        let camera = self.end_ring(id).or_else(|| self.with_view(id, |v| v.camera_id.clone())).unwrap_or_default();
+        let Some(ring) = self.end_ring(id) else { return };
+        // another doorbell may still ring; one that is on a call gives way
+        self.ring_sound = None;
+        for other in self.views.keys().copied().collect::<Vec<_>>() {
+            if other != id && self.with_view(other, |v| matches!(v.call, Some(CallState::InCall { .. }))) == Some(true) {
+                self.hang_up(other, self.settings.doorbell.close_on_hang_up);
+            }
+        }
+        let camera = ring.camera;
         let ptt = self.settings.doorbell.talk_mode == porchlight::core::settings::TalkMode::PushToTalk;
         self.with_view(id, |v| {
             v.call = Some(CallState::InCall { since: now, mic_muted: false, push_to_talk: ptt, talking: false });
+            v.call_line = ring.line;
+            v.muted_before = Some(v.muted);
             v.set_muted(false);
             v.invalidate();
         });
-        self.history.set_latest_outcome(&camera, "Answered");
+        self.history.set_outcome(&camera, ring.line, "Answered");
         self.refresh_history();
         if self.demo.is_some() {
             // demo: only the microphone level, nothing is sent
             match audio::start_mic_test(&self.settings.doorbell.mic_device) {
                 Ok(m) => self.talk = Some((id, m)),
-                Err(e) => tray::notify("Microphone", &format!("{e:#}")),
+                Err(e) => self.talk_failed(id, &format!("{e:#}")),
             }
             return;
         }
@@ -1558,21 +1646,31 @@ impl App {
         });
         match r {
             Ok(mic) => self.talk = Some((id, mic)),
-            Err(e) => {
-                log::warn!("talkback failed: {e}");
-                tray::notify("Two-way talk did not start", &e);
-                let cam = self.with_view(id, |v| v.camera_id.clone()).unwrap_or_default();
-                self.history.set_latest_outcome(&cam, "Answered (talk failed)");
-                self.refresh_history();
-            }
+            Err(e) => self.talk_failed(id, &e),
         }
+    }
+
+    /// Answered, but the talking did not start: no call any more. The window stays, with sound,
+    /// to see and hear who is there.
+    fn talk_failed(&mut self, id: u64, error: &str) {
+        log::warn!("talkback failed: {error}");
+        tray::notify("Two-way talk did not start", error);
+        let Some((cam, line)) = self.with_view(id, |v| (v.camera_id.clone(), v.call_line)) else { return };
+        self.with_view(id, |v| {
+            v.muted_before = None;
+            v.make_permanent();
+        });
+        self.end_call(id);
+        self.with_view(id, |v| v.show_toast("Talk did not start. You can still see and hear.", 8000));
+        self.history.set_outcome(&cam, line, "Answered (talk failed)");
+        self.refresh_history();
     }
 
     /// Declined: a window the ring opened closes; a window that was already open goes back to
     /// the live picture (its alert bar lingers).
     fn ignore_ring(&mut self, id: u64) {
-        if let Some(cam) = self.end_ring(id) {
-            self.history.set_latest_outcome(&cam, "Ignored");
+        if let Some(r) = self.end_ring(id) {
+            self.history.set_outcome(&r.camera, r.line, "Ignored");
             self.refresh_history();
         }
         let close = self.with_view(id, |v| v.ring_opened && !v.permanent).unwrap_or(false);
@@ -1588,7 +1686,9 @@ impl App {
         self.with_view(id, |v| {
             v.call = None;
             v.ring_opened = false;
-            v.set_muted(true);
+            if let Some(m) = v.muted_before.take() {
+                v.set_muted(m);
+            }
             if let Some(l) = &mut v.life {
                 l.event_ended(now);
             }
@@ -1608,10 +1708,61 @@ impl App {
         }
     }
 
+    /// Does what a rule does, with its first camera, whatever the schedule, snoozes and quiet
+    /// hours say. Nothing goes into the history. What to tell the user, and whether it was shown.
+    pub fn test_rule(&mut self, rule: &Rule) -> (String, bool) {
+        if rule.action == Action::Ignore {
+            return ("This rule keeps alerts away, so there is nothing to show.".into(), true);
+        }
+        let cams = self.sorted_cameras();
+        // (a doorbell for a call, when the rule has one)
+        let mut fit: Vec<&Camera> = cams.iter().filter(|c| c.connected && rule.covers_camera(&c.id)).collect();
+        fit.sort_by_key(|c| rule.action == Action::Call && !c.is_doorbell);
+        let Some(cam) = fit.first().map(|c| (*c).clone()) else { return ("None of its cameras is connected.".into(), false) };
+        let shown = &rule.types[..rule.types.len().min(1)];
+        if rule.action == Action::Toast {
+            self.notify_camera(&cam.id, &cam.name, &format!("Test: {}", shown.iter().map(|t| t.label()).collect::<String>()));
+            return (format!("Sent a notification for {}.", cam.name), true);
+        }
+        if self.in_call(&cam.id) {
+            return (format!("{} is on a call.", cam.name), false);
+        }
+        if rule.action == Action::Call {
+            if self.ring_window(&cam.id, rule).is_none() {
+                return ("There is no room: five alert windows are busy.".into(), false);
+            }
+            self.start_ring(&cam.id, rule, 0);
+            return (format!("Rings for {}. Answer starts a real call: people at the door can hear you.", cam.name), true);
+        }
+        let now = mono_ms();
+        let id = match self.cam_views.get(&cam.id).copied() {
+            Some(id) => {
+                self.mark_alert(id, rule, shown, now);
+                id
+            }
+            None => match self.open_temp(&cam.id, !rule.start_unmuted, rule.linger_s, rule.max_s, true, shown) {
+                Some(id) => id,
+                None => return ("There is no room: five alert windows are busy.".into(), false),
+            },
+        };
+        self.play_chime(rule);
+        // over at once, unless a real alert is on
+        if !self.alerts.is_running(&cam.id) {
+            self.with_view(id, |v| {
+                if let Some(l) = &mut v.life {
+                    l.event_ended(now);
+                }
+                v.invalidate();
+            });
+        }
+        (format!("Shows {} for {} s, as after an alert.", cam.name, rule.linger_s), true)
+    }
+
     // ---------------------------------------------------------------- history
 
-    fn add_history(&mut self, camera: &str, types: &[AlertType], outcome: &str) {
-        let when_ms = now_ms();
+    /// Adds a line to the history. Its time, which tells it from the camera's other lines.
+    fn add_history(&mut self, camera: &str, types: &[AlertType], outcome: &str) -> i64 {
+        let when_ms = self.history.free_time(camera, now_ms());
         self.history.push(HistoryEntry {
             when_ms,
             camera_id: camera.to_string(),
@@ -1623,7 +1774,7 @@ impl App {
         });
         self.refresh_history();
         if self.demo.is_some() {
-            return;
+            return when_ms;
         }
         let cam = camera.to_string();
         let dir = thumbs_dir();
@@ -1642,6 +1793,7 @@ impl App {
                 }
             },
         );
+        when_ms
     }
 
     fn fill_history(&mut self, n: usize) {
@@ -1727,7 +1879,7 @@ impl App {
     /// The menu of a camera row in the panel. The panel stays open behind it.
     fn show_fly_cam_menu(&mut self, i: usize) {
         let cams = self.panel_cameras();
-        let (Some(c), Some(owner)) = (cams.get(i), flyout::hwnd()) else { return };
+        let Some(c) = cams.get(i) else { return };
         let item = |id: u32, text: &str, enabled: bool| MenuItem::Item { id, text: text.into(), enabled, checked: false, bold: false };
         let open = self.cam_views.contains_key(&c.id);
         let items = vec![
@@ -1735,18 +1887,28 @@ impl App {
             MenuItem::Sep,
             item(2, "Move up", i > 0),
             item(3, "Move down", i + 1 < cams.len()),
-            MenuItem::Sep,
             item(4, "Hide", true),
+            MenuItem::Sep,
+            self.snooze_items(&c.id, 10),
         ];
-        match tray::choose(owner, items) {
-            Some(1) => self.toggle_camera(&c.id),
-            Some(2) => self.move_camera(i, i - 1),
-            Some(3) => self.move_camera(i, i + 1),
-            Some(4) => {
-                self.settings.hidden_cameras.push(c.id.clone());
+        let camera = c.id.clone();
+        tray::show_menu(items, move |id| Cmd::CamPick { camera, id });
+    }
+
+    fn on_cam_menu(&mut self, camera: &str, pick: u32) {
+        // (its place, which may have changed while the menu was open)
+        let cams = self.panel_cameras();
+        let Some(i) = cams.iter().position(|c| c.id == camera) else { return };
+        match pick {
+            1 => self.toggle_camera(camera),
+            2 if i > 0 => self.move_camera(i, i - 1),
+            3 if i + 1 < cams.len() => self.move_camera(i, i + 1),
+            4 => {
+                self.settings.hidden_cameras.push(camera.to_string());
                 self.save();
                 self.fill_hidden_cameras();
             }
+            10..=13 => self.snooze_camera(camera, pick - 10),
             _ => {}
         }
     }
@@ -1772,7 +1934,9 @@ impl App {
             .iter()
             .map(|c| {
                 let last = self.history.iter().find(|e| e.camera_id == c.id);
+                let snoozed = self.settings.snooze.camera(&c.id, now);
                 let detail = match last {
+                    _ if snoozed.is_some() => snooze::left(snoozed.unwrap_or_default(), now),
                     Some(e) if now - e.when_ms < 24 * 3600_000 => {
                         let what = e.types.first().map(|t| t.label().to_string()).unwrap_or_else(|| "Motion".into());
                         format!("{what} {}", ago(now - e.when_ms))
@@ -1806,11 +1970,7 @@ impl App {
             ConnStatus::Error(e) => (format!("Not connected: {}", e.chars().take(48).collect::<String>()), StatusKind::Bad),
             ConnStatus::NotConfigured => ("Not set up. Open Settings to connect.".to_string(), StatusKind::Bad),
         };
-        let snooze = match self.snooze {
-            Snooze::Off => None,
-            Snooze::Forever => Some("Resume alerts".to_string()),
-            Snooze::Until(t) => Some(format!("Snoozed {} min", t.saturating_sub(mono_ms()).div_ceil(60_000))),
-        };
+        let snooze = self.settings.snooze.all.map(|t| if t == FOREVER { "Resume alerts".to_string() } else { snooze::left(t, now) });
         FlyState {
             cams,
             status,
@@ -1874,14 +2034,14 @@ impl App {
             }
             Hit::Setup => {
                 flyout::hide();
-                self.open_settings(0);
+                self.open_settings(Some(0));
             }
             Hit::CloseAll => {
                 self.close_all_windows();
             }
             Hit::Snooze => {
-                if self.snooze != Snooze::Off {
-                    self.set_snooze(Snooze::Off);
+                if self.settings.snooze.all.is_some() {
+                    self.set_snooze(None);
                 } else {
                     flyout::hide();
                     self.show_snooze_menu();
@@ -1897,18 +2057,19 @@ impl App {
             }
             Hit::Settings => {
                 flyout::hide();
-                self.open_settings(0);
+                self.open_settings(None);
             }
         }
     }
 
     fn show_snooze_menu(&mut self) {
-        tray::show_menu(vec![
+        let items = vec![
             MenuItem::Item { id: 0, text: "Snooze alerts for".into(), enabled: false, checked: false, bold: false },
             MenuItem::Item { id: M_SNOOZE_15, text: "15 minutes".into(), enabled: true, checked: false, bold: false },
             MenuItem::Item { id: M_SNOOZE_60, text: "1 hour".into(), enabled: true, checked: false, bold: false },
             MenuItem::Item { id: M_SNOOZE_FOREVER, text: "Until I resume".into(), enabled: true, checked: false, bold: false },
-        ]);
+        ];
+        tray::show_menu(items, Cmd::Menu);
     }
 
     fn sorted_cameras(&self) -> Vec<Camera> {
@@ -1924,12 +2085,14 @@ impl App {
         cams
     }
 
-    fn set_snooze(&mut self, s: Snooze) {
-        self.snooze = s;
-        let label = match s {
-            Snooze::Off => "Alerts resumed".to_string(),
-            Snooze::Forever => "Alerts snoozed until you resume them".to_string(),
-            Snooze::Until(t) => format!("Alerts snoozed for {} minutes", t.saturating_sub(mono_ms()).div_ceil(60_000)),
+    /// Snoozes all alerts for so many minutes (0: until the user resumes them), or resumes them.
+    fn set_snooze(&mut self, minutes: Option<i64>) {
+        self.settings.snooze.all = minutes.map(|m| if m == 0 { FOREVER } else { now_ms() + m * 60_000 });
+        self.save();
+        let label = match minutes {
+            None => "Alerts resumed".to_string(),
+            Some(0) => "Alerts snoozed until you resume them".to_string(),
+            Some(m) => format!("Alerts snoozed for {m} minutes"),
         };
         tray::notify("Porchlight", &label);
         let s = self.status.clone();
@@ -1937,19 +2100,17 @@ impl App {
     }
 
     fn on_menu(&mut self, id: u32) {
-        let now = mono_ms();
         match id {
             M_CLOSE_WINDOWS => self.close_all_windows(),
-            M_SNOOZE_15 => self.set_snooze(Snooze::Until(now + 15 * 60_000)),
-            M_SNOOZE_60 => self.set_snooze(Snooze::Until(now + 60 * 60_000)),
-            M_SNOOZE_FOREVER => self.set_snooze(Snooze::Forever),
-            M_RESUME => self.set_snooze(Snooze::Off),
+            M_SNOOZE_15 => self.set_snooze(Some(15)),
+            M_SNOOZE_60 => self.set_snooze(Some(60)),
+            M_SNOOZE_FOREVER => self.set_snooze(Some(0)),
+            M_RESUME => self.set_snooze(None),
             M_HISTORY => self.open_history(),
-            M_SETTINGS => self.open_settings(0),
+            M_SETTINGS => self.open_settings(None),
             M_UPDATE_NOW => self.update_now(),
             M_QUIT => self.quit(),
-            id if (500..508).contains(&id) => self.open_settings((id - 500) as i32),
-            id if (M_VIEW..M_VIEW + 50).contains(&id) => self.on_view_menu(id - M_VIEW),
+            id if (500..509).contains(&id) => self.open_settings(Some((id - 500) as i32)),
             id if (M_LIVE_CAM..M_LIVE_CAM + 500).contains(&id) => {
                 if let Some(c) = self.sorted_cameras().get((id - M_LIVE_CAM) as usize) {
                     let cid = c.id.clone();
@@ -1970,14 +2131,11 @@ impl App {
         match id {
             HK_DISMISS => self.dismiss_all(),
             HK_SNOOZE => {
-                if self.snooze == Snooze::Off {
-                    self.set_snooze(Snooze::Until(mono_ms() + 60 * 60_000))
-                } else {
-                    self.set_snooze(Snooze::Off)
-                }
+                let on = self.settings.snooze.all.is_none();
+                self.set_snooze(on.then_some(60));
             }
             HK_ANSWER => {
-                if let Some(r) = &self.ring {
+                if let Some(r) = self.rings.last() {
                     let v = r.view;
                     self.answer(v);
                 } else if let Some((v, _)) = &self.talk {
@@ -2056,7 +2214,14 @@ impl App {
     }
 
     fn idle(&self) -> bool {
-        !self.views.values().any(|v| v.try_borrow().map(|v| v.clip.is_some()).unwrap_or(true)) && self.temp_slots().is_empty() && self.talk.is_none() && self.ring.is_none()
+        !self.views.values().any(|v| v.try_borrow().map(|v| v.clip.is_some() || v.call.is_some()).unwrap_or(true))
+            && self.temp_slots().is_empty()
+            && self.talk.is_none()
+            && self.rings.is_empty()
+            && !self.settings_open()
+            && !self.history_visible()
+            && !tray::menu_open()
+            && !crate::app::ui::dialog_open()
     }
 
     fn install_update(&mut self, version: &str) {
@@ -2165,12 +2330,12 @@ impl App {
             self.save_history();
         }
         // ring timeout -> missed
-        if let Some(r) = &self.ring {
-            if now >= r.until {
-                let r = self.ring.take().unwrap();
-                self.history.set_latest_outcome(&r.camera, MISSED);
+        let over: Vec<u64> = self.rings.iter().filter(|r| now >= r.until).map(|r| r.view).collect();
+        for id in over {
+            if let Some(r) = self.end_ring(id) {
+                self.history.set_outcome(&r.camera, r.line, MISSED);
                 self.refresh_history();
-                self.with_view(r.view, |v| {
+                self.with_view(id, |v| {
                     v.call = None;
                     if let Some(l) = &mut v.life {
                         l.set_pinned(false, now);
@@ -2185,10 +2350,17 @@ impl App {
         for ch in self.engine.expire(now_ms(), max_ms) {
             self.on_change(ch);
         }
-        if let Snooze::Until(t) = self.snooze {
-            if now >= t {
-                self.set_snooze(Snooze::Off);
-            }
+        if self.hotkeys_off && !self.hotkey_page_active() {
+            self.apply_hotkeys(); // the box they were off for is gone
+        }
+        let (all, cams) = self.settings.snooze.expire(now_ms());
+        if all {
+            self.set_snooze(None);
+        } else if !cams.is_empty() {
+            self.save();
+        }
+        if self.save_at.map(|t| now >= t).unwrap_or(false) {
+            self.save();
         }
         if let Some(d) = &mut self.demo {
             for ev in d.tick(now) {
@@ -2226,7 +2398,8 @@ impl App {
         let _ = self.settings_win.as_ref().map(|w| w.hide());
         let _ = self.history_win.as_ref().map(|w| w.hide());
         sys::closing("sound");
-        self.ring = None;
+        self.rings.clear();
+        self.ring_sound = None;
         self.sound = None;
         self.talk = None;
         self.mic_test = None;

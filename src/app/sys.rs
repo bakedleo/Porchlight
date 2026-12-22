@@ -236,8 +236,9 @@ pub fn scale_at(r: porchlight::core::placement::Rect) -> f32 {
     }
 }
 
-/// Open or save file dialog. `filter`: pairs of (description, pattern) like ("Sounds", "*.wav;*.mp3").
-pub fn file_dialog(save: bool, title: &str, filter: &[(&str, &str)], default_name: &str) -> Option<PathBuf> {
+/// Open or save file dialog over the window `owner`; call it on a thread of its own, as alerts go
+/// on while it is open. `filter`: pairs of (description, pattern) like ("Sounds", "*.wav;*.mp3").
+pub fn file_dialog(owner: isize, save: bool, title: &str, filter: &[(&str, &str)], default_name: &str) -> Option<PathBuf> {
     use windows::core::PWSTR;
     use windows::Win32::UI::Controls::Dialogs::*;
     let mut f: Vec<u16> = vec![];
@@ -256,6 +257,7 @@ pub fn file_dialog(save: bool, title: &str, filter: &[(&str, &str)], default_nam
     let ext = wide("json");
     let mut ofn = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: windows::Win32::Foundation::HWND(owner as *mut _),
         lpstrFilter: PCWSTR(f.as_ptr()),
         lpstrFile: PWSTR(buf.as_mut_ptr()),
         nMaxFile: buf.len() as u32,
@@ -272,8 +274,8 @@ pub fn file_dialog(save: bool, title: &str, filter: &[(&str, &str)], default_nam
     Some(PathBuf::from(String::from_utf16_lossy(&buf[..len])))
 }
 
-/// Asks for a folder (the Windows folder picker).
-pub fn folder_dialog(title: &str) -> Option<PathBuf> {
+/// Asks for a folder (the Windows folder picker). Also for a thread of its own.
+pub fn folder_dialog(owner: isize, title: &str) -> Option<PathBuf> {
     use windows::Win32::System::Com::*;
     use windows::Win32::UI::Shell::*;
     unsafe {
@@ -283,7 +285,7 @@ pub fn folder_dialog(title: &str) -> Option<PathBuf> {
         d.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
         let t = wide(title);
         let _ = d.SetTitle(PCWSTR(t.as_ptr()));
-        d.Show(None).ok()?;
+        d.Show(windows::Win32::Foundation::HWND(owner as *mut _)).ok()?;
         let item = d.GetResult().ok()?;
         let p = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         let s = p.to_string().ok();
@@ -326,13 +328,14 @@ pub fn save_dialog(owner: isize, title: &str, name: &str, kind: &str, ext: &str)
     }
 }
 
+/// Shows a message, and does not wait for the user to close it.
 pub fn message_box(text: &str) {
-    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK};
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND};
     let t = wide(text);
     let c = wide("Porchlight");
-    unsafe {
-        MessageBoxW(None, PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), MB_OK | MB_ICONINFORMATION);
-    }
+    std::thread::spawn(move || unsafe {
+        MessageBoxW(None, PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+    });
 }
 
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{570646CF-8F56-4BCB-851C-9024A1AB3BB3}_is1";

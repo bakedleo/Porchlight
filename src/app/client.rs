@@ -5,6 +5,7 @@
 use crate::app::tls::{pinned_config, PinState};
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::{SinkExt, StreamExt};
+use porchlight::core::address::clean_address;
 use porchlight::core::model::{Camera, ProtectEvent};
 use porchlight::core::protect;
 use porchlight::core::rules::StreamQuality;
@@ -373,6 +374,39 @@ const HELD: Duration = Duration::from_secs(10);
 const PING_EVERY: Duration = Duration::from_secs(15);
 const SILENT_MAX: Duration = Duration::from_secs(45);
 
+/// The console turned a sign-in down. Asking again at once is of no use, and too many tries lock
+/// the account out for a while.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SignIn {
+    Refused,
+    TooMany,
+    TwoStep,
+}
+
+impl std::fmt::Display for SignIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            SignIn::Refused => "the console refused the username or password",
+            SignIn::TooMany => "too many sign-ins; the console wants a few minutes' rest",
+            SignIn::TwoStep => "this account needs two-step verification; use a local account without it",
+        })
+    }
+}
+
+impl std::error::Error for SignIn {}
+
+/// Wait after the `n`th sign-in in a row that was turned down: 1, 5, then 15 minutes. (The first
+/// ones are short, as a console that just started may refuse a good password.)
+pub fn sign_in_delay(why: &SignIn, n: u32) -> Duration {
+    let min = match (why, n) {
+        (SignIn::TooMany, 0 | 1) => 5,
+        (_, 0 | 1) => 1,
+        (_, 2) => 5,
+        _ => 15,
+    };
+    Duration::from_secs(min * 60)
+}
+
 /// Wait before the next try: 1 s after a good connection, then 2, 4, 8, 16, at most 30 s.
 fn retry_delay(attempt: u32) -> Duration {
     Duration::from_secs((1u64 << attempt.min(5)).min(30))
@@ -395,6 +429,7 @@ async fn run(mut cfg_rx: watch::Receiver<ConnConfig>, to_ui: Arc<dyn Fn(ToUi) + 
             p.pinned = cfg.pinned.clone().into_iter().map(|(k, v)| (k.split(':').next().unwrap_or(&k).to_string(), v)).collect();
         }
         let mut attempt = 0u32;
+        let mut refused = 0u32;
         let mut had_session = false;
         let mut opened: Option<tokio::time::Instant> = None;
         'conn: loop {
@@ -402,7 +437,7 @@ async fn run(mut cfg_rx: watch::Receiver<ConnConfig>, to_ui: Arc<dyn Fn(ToUi) + 
             to_ui(ToUi::Status(ConnStatus::Connecting { attempt }));
             let mut last_err = anyhow!("no address");
             for addr in cfg.addresses.iter().map(|a| a.trim()).filter(|a| !a.is_empty()) {
-                let addr = addr.trim_start_matches("https://").trim_end_matches('/').to_string();
+                let addr = clean_address(addr);
                 let before: HashMap<String, String> = pins.lock().unwrap().pinned.clone();
                 let r = tokio::select! {
                     r = connect_once(&addr, &cfg, pins.clone(), &to_ui, &session, &mut had_session, &mut opened) => r,
@@ -416,6 +451,7 @@ async fn run(mut cfg_rx: watch::Receiver<ConnConfig>, to_ui: Arc<dyn Fn(ToUi) + 
                 // a connection that held: the next tries start quickly again
                 if opened.take().map(|t| t.elapsed() >= HELD).unwrap_or(false) {
                     attempt = 0;
+                    refused = 0;
                 }
                 match r {
                     Ok(()) => {
@@ -424,11 +460,20 @@ async fn run(mut cfg_rx: watch::Receiver<ConnConfig>, to_ui: Arc<dyn Fn(ToUi) + 
                     Err(e) => {
                         log::warn!("{addr}: {e:#}");
                         last_err = e;
+                        if last_err.is::<SignIn>() {
+                            break; // the other address is the same console
+                        }
                     }
                 }
             }
-            to_ui(ToUi::Status(ConnStatus::Error(format!("{last_err:#}"))));
-            let delay = retry_delay(attempt);
+            let mut delay = retry_delay(attempt);
+            let mut text = format!("{last_err:#}");
+            if let Some(why) = last_err.downcast_ref::<SignIn>() {
+                refused += 1;
+                delay = sign_in_delay(why, refused);
+                text += &format!(". Next try in {} min", delay.as_secs() / 60);
+            }
+            to_ui(ToUi::Status(ConnStatus::Error(text)));
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {}
                 _ = cfg_rx.changed() => { break 'conn; }
@@ -497,11 +542,11 @@ async fn login_private(addr: &str, http: reqwest::Client, user: &str, pass: &str
     }
     let r = req.send().await?;
     if r.status().as_u16() == 401 || r.status().as_u16() == 403 {
-        bail!("the console refused the username or password");
+        return Err(SignIn::Refused.into());
     }
     match r.status().as_u16() {
-        429 => bail!("too many sign-ins; the console wants a few minutes' rest"),
-        499 => bail!("this account needs two-step verification; use a local account without it"),
+        429 => return Err(SignIn::TooMany.into()),
+        499 => return Err(SignIn::TwoStep.into()),
         _ => {}
     }
     if !r.status().is_success() {
@@ -638,5 +683,8 @@ mod tests {
     #[test]
     fn retry_delays() {
         assert_eq!([0, 1, 2, 3, 4, 5, 9].map(|a| retry_delay(a).as_secs()), [1, 2, 4, 8, 16, 30, 30]);
+        let min = |why, n| sign_in_delay(&why, n).as_secs() / 60;
+        assert_eq!([1, 2, 3, 9].map(|n| min(SignIn::Refused, n)), [1, 5, 15, 15]);
+        assert_eq!([1, 2, 3].map(|n| min(SignIn::TooMany, n)), [5, 5, 15]);
     }
 }

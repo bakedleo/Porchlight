@@ -1,8 +1,9 @@
 //! Tray icon, menus, balloon notifications and global hotkeys, on one hidden window.
 
 use crate::app::sys::wide;
-use crate::app::ui_queue::{push, Cmd};
+use crate::app::ui_queue::{post, push, Cmd};
 use crate::app::theme;
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering::SeqCst};
 use porchlight::core::icon::render_icon;
 use std::cell::RefCell;
 use windows::core::PCWSTR;
@@ -277,27 +278,62 @@ fn build(menu: HMENU, items: &[MenuItem]) {
     }
 }
 
-/// Shows a menu at the cursor; the chosen id comes back as Cmd::Menu.
-pub fn show_menu(items: Vec<MenuItem>) {
-    if let Some(id) = choose(hwnd(), items) {
-        push(Cmd::Menu(id));
+/// The window behind the open menu (0: none is open).
+static MENU: AtomicIsize = AtomicIsize::new(0);
+static MENUS_OPEN: AtomicU32 = AtomicU32::new(0);
+
+/// A menu is open, or about to be.
+pub fn menu_open() -> bool {
+    MENUS_OPEN.load(SeqCst) > 0
+}
+
+/// Shows a menu at the cursor; `then` makes a command of the chosen id. Cmd::MenuClosed follows.
+///
+/// Windows runs a menu in a loop of its own until something is chosen. That is on a thread of its
+/// own here, so that alerts and rings go on meanwhile.
+pub fn show_menu(items: Vec<MenuItem>, then: impl FnOnce(u32) -> Cmd + Send + 'static) {
+    theme::menu_theme();
+    let mut pt = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+        // one at a time
+        let old = MENU.load(SeqCst);
+        if old != 0 {
+            let _ = PostMessageW(HWND(old as *mut _), WM_CANCELMODE, WPARAM(0), LPARAM(0));
+        }
+    }
+    MENUS_OPEN.fetch_add(1, SeqCst);
+    let run = move || {
+        let id = unsafe { choose(&items, pt) };
+        MENUS_OPEN.fetch_sub(1, SeqCst);
+        if let Some(id) = id {
+            post(then(id));
+        }
+        post(Cmd::MenuClosed);
+    };
+    if std::thread::Builder::new().name("menu".into()).spawn(run).is_err() {
+        MENUS_OPEN.fetch_sub(1, SeqCst);
     }
 }
 
-/// Shows a menu at the cursor, owned by `h` (which stays the active window). The chosen id.
-pub fn choose(h: HWND, items: Vec<MenuItem>) -> Option<u32> {
-    unsafe {
-        let menu = CreatePopupMenu().unwrap();
-        build(menu, &items);
-        theme::menu_theme();
-        let mut pt = POINT::default();
-        let _ = GetCursorPos(&mut pt);
-        let _ = SetForegroundWindow(h);
-        let id = TrackPopupMenuEx(menu, (TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN).0, pt.x, pt.y, h, None);
-        let _ = PostMessageW(h, WM_NULL, WPARAM(0), LPARAM(0));
-        let _ = DestroyMenu(menu);
-        (id.0 != 0).then_some(id.0 as u32)
+unsafe fn choose(items: &[MenuItem], pt: POINT) -> Option<u32> {
+    let before = GetForegroundWindow();
+    let cls = wide("STATIC");
+    let h = CreateWindowExW(WS_EX_TOOLWINDOW, PCWSTR(cls.as_ptr()), PCWSTR::null(), WS_POPUP, pt.x, pt.y, 0, 0, None, None, None, None).ok()?;
+    MENU.store(h.0 as isize, SeqCst);
+    let menu = CreatePopupMenu().ok()?;
+    build(menu, items);
+    // (in front: only then does a click elsewhere close the menu)
+    let _ = SetForegroundWindow(h);
+    let id = TrackPopupMenuEx(menu, (TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN).0, pt.x, pt.y, h, None);
+    let _ = DestroyMenu(menu);
+    let _ = MENU.compare_exchange(h.0 as isize, 0, SeqCst, SeqCst);
+    // the keyboard goes back to where it was, unless the user went elsewhere
+    if GetForegroundWindow() == h && !before.0.is_null() {
+        let _ = SetForegroundWindow(before);
     }
+    let _ = DestroyWindow(h);
+    (id.0 != 0).then_some(id.0 as u32)
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {

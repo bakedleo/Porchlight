@@ -85,6 +85,10 @@ pub struct View {
     /// Quality to go back to when leaving full screen.
     pub fs_quality: Option<StreamQuality>,
     pub call: Option<CallState>,
+    /// The call's line in the history (its time).
+    pub call_line: i64,
+    /// Whether the sound was off before the call.
+    pub muted_before: Option<bool>,
     pub mic_level: f32,
     pub hovered: bool,
     pub surface: Option<Surface>,
@@ -94,6 +98,8 @@ pub struct View {
     pub size: Option<(i32, i32)>,
     /// Dragged out of the stack: stays where it was put.
     pub floating: bool,
+    /// The user pulls at an edge (not: Windows changed its size on another monitor).
+    pub resized: bool,
     /// While dragged: the stack position it would join if dropped now.
     pub drop_slot: Option<usize>,
     /// Where the app last put it (to tell the user's moves from its own).
@@ -189,6 +195,8 @@ impl View {
             asked_at: 0,
             fs_quality: None,
             call: None,
+            call_line: 0,
+            muted_before: None,
             mic_level: 0.0,
             hovered: false,
             surface: None,
@@ -196,6 +204,7 @@ impl View {
             opened_seq: 0,
             size: None,
             floating: false,
+            resized: false,
             drop_slot: None,
             placed: Rect::new(0, 0, 0, 0),
             anim: None,
@@ -1132,7 +1141,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 0x4D => push(Cmd::Button { view: id, btn: Btn::Mute }),                     // M
                 0x26 => push(Cmd::Volume { view: id, up: true }),                           // Up
                 0x28 => push(Cmd::Volume { view: id, up: false }),                          // Down
-                0x53 | 0x43 if !ctrl || wp.0 == 0x43 => push(Cmd::Button { view: id, btn: Btn::Snapshot }), // S, Ctrl+C
+                0x53 if !ctrl => push(Cmd::Button { view: id, btn: Btn::Snapshot }),
+                0x43 if ctrl => push(Cmd::Button { view: id, btn: Btn::Snapshot }), // Ctrl+C
                 0x20 if v.clip.is_some() => v.toggle_pause(), // space
                 0x25 | 0x27 if v.clip.is_some() => {
                     // left, right
@@ -1158,6 +1168,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         WM_SIZING => {
+            v.resized = true;
             if let Some(edge) = Edge::from_wmsz(wp.0 as u32) {
                 let r = &mut *(lp.0 as *mut RECT);
                 let min_w = (200.0 * v.scale()) as i32;
@@ -1167,12 +1178,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(1)
         }
         WM_ENTERSIZEMOVE => {
+            v.resized = false;
             v.drop_slot = None;
             LRESULT(0)
         }
         WM_EXITSIZEMOVE => {
             crate::app::slotmark::show(None, hwnd);
-            push(Cmd::Moved { view: id, slot: v.drop_slot.take() });
+            push(Cmd::Moved { view: id, slot: v.drop_slot.take(), resized: v.resized });
             LRESULT(0)
         }
         WM_MOVING => {

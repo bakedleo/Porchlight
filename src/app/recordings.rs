@@ -2,7 +2,7 @@
 //! Protect web app uses, which wants a local account instead of the API key. The clip goes into
 //! memory (`ClipData`); nothing is written to disk unless the user saves it.
 
-use crate::app::client::{Client, Session};
+use crate::app::client::{sign_in_delay, Client, Session, SignIn};
 use crate::app::ui_queue::{post, Cmd};
 use anyhow::{anyhow, bail, Result};
 use futures_util::StreamExt;
@@ -31,11 +31,19 @@ pub struct Recordings {
     password: String,
     /// Counted, to tell a newer sign-in from the one that ran out.
     session: Arc<tokio::sync::Mutex<(u64, Option<Session>)>>,
+    turned_down: Arc<std::sync::Mutex<Option<TurnedDown>>>,
+}
+
+/// The console refused the account: why, how often in a row, and until when not to ask again.
+struct TurnedDown {
+    why: SignIn,
+    times: u32,
+    until: std::time::Instant,
 }
 
 impl Recordings {
     pub fn new(username: &str, password: &str) -> Recordings {
-        Recordings { username: username.into(), password: password.into(), session: Default::default() }
+        Recordings { username: username.into(), password: password.into(), session: Default::default(), turned_down: Default::default() }
     }
 
     pub fn is_set(&self) -> bool {
@@ -53,8 +61,23 @@ impl Recordings {
         if let Some(s) = kept.1.as_ref().filter(|s| stale != Some(n) && s.host == main.host) {
             return Ok((n, s.clone()));
         }
+        if let Some(t) = self.turned_down.lock().unwrap().as_ref().filter(|t| std::time::Instant::now() < t.until) {
+            return Err(t.why.clone().into());
+        }
         *kept = (n + 1, None);
-        let s = main.sign_in(&self.username, &self.password).await?;
+        let r = main.sign_in(&self.username, &self.password).await;
+        {
+            let mut down = self.turned_down.lock().unwrap();
+            match r.as_ref().map_err(|e| e.downcast_ref::<SignIn>()) {
+                Ok(_) => *down = None,
+                Err(Some(why)) => {
+                    let times = down.as_ref().map(|t| t.times).unwrap_or(0) + 1;
+                    *down = Some(TurnedDown { why: why.clone(), times, until: std::time::Instant::now() + sign_in_delay(why, times) });
+                }
+                Err(None) => {}
+            }
+        }
+        let s = r?;
         kept.1 = Some(s.clone());
         Ok((n + 1, s))
     }

@@ -142,7 +142,7 @@ impl App {
         v
     }
 
-    fn history_visible(&self) -> bool {
+    pub fn history_visible(&self) -> bool {
         self.history_win.as_ref().map(|w| w.window().is_visible()).unwrap_or(false)
     }
 

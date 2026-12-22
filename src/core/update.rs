@@ -61,6 +61,14 @@ pub fn pick_update<'a>(current: &Version, releases: &'a [Release], allow_pre: bo
         .map(|(_, r)| r)
 }
 
+/// Of the versions kept in the update folder, those no longer needed: installed or older ones, bad
+/// ones, and all but the newest of the rest. Names that are no version are left alone.
+pub fn done_with(current: &Version, kept: &[String], bad: &[String]) -> Vec<String> {
+    let waits = |v: &Version| v > current && !bad.iter().any(|b| parse_version(b).as_ref() == Some(v));
+    let newest = kept.iter().filter_map(|k| Version::parse(k).ok()).filter(waits).max();
+    kept.iter().filter(|k| Version::parse(k).map(|v| Some(&v) != newest.as_ref()).unwrap_or(false)).cloned().collect()
+}
+
 /// Parses a `.sha256` file: "<hex>  <name>" or just "<hex>".
 pub fn parse_sha256_file(text: &str) -> Result<[u8; 32]> {
     let hex_part = text.split_whitespace().next().ok_or_else(|| anyhow!("empty checksum file"))?;
@@ -134,6 +142,15 @@ mod tests {
         let h = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
         assert_eq!(hex::encode(parse_sha256_file(&format!("{h}  file.zip\n")).unwrap()), h);
         assert!(parse_sha256_file("zz").is_err());
+    }
+
+    #[test]
+    fn update_folder_is_tidied() {
+        let kept = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let now = parse_version("1.5.1").unwrap();
+        assert_eq!(done_with(&now, &kept(&["1.0.0-m3", "1.5.1", "1.6.0-m1", "1.6.0", "notes"]), &[]), ["1.0.0-m3", "1.5.1", "1.6.0-m1"]);
+        assert_eq!(done_with(&now, &kept(&["1.6.0"]), &kept(&["v1.6.0"])), ["1.6.0"]);
+        assert!(done_with(&now, &kept(&["1.6.0"]), &[]).is_empty());
     }
 
     // Test vectors: made with tools/relsign against a throwaway key (tests/data).

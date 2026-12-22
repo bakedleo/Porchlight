@@ -513,6 +513,8 @@ pub fn update(state: FlyState) {
         unsafe {
             let _ = match r {
                 Some(r) => SetWindowPos(h, HWND_TOPMOST, r.x, r.y, r.w, r.h, SWP_NOACTIVATE),
+                // (not over a menu that is open on it)
+                None if crate::app::tray::menu_open() => Ok(()),
                 None => SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE),
             };
         }
@@ -529,6 +531,13 @@ pub fn update(state: FlyState) {
 
 pub fn is_open() -> bool {
     FLY.with(|f| f.borrow().as_ref().map(|f| unsafe { IsWindowVisible(f.hwnd) }.as_bool()).unwrap_or(false))
+}
+
+/// A menu closed: the panel goes too if the user is elsewhere now.
+pub fn menu_closed() {
+    if is_open() && !crate::app::tray::menu_open() && hwnd() != Some(unsafe { GetForegroundWindow() }) {
+        hide();
+    }
 }
 
 pub fn hide() {
@@ -736,7 +745,8 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             LRESULT(0)
         }
         WM_ACTIVATE => {
-            if (wp.0 & 0xffff) as u32 == WA_INACTIVE {
+            // (it stays behind a menu of its own; when that closes, `menu_closed` looks again)
+            if (wp.0 & 0xffff) as u32 == WA_INACTIVE && !crate::app::tray::menu_open() {
                 hide();
             }
             LRESULT(0)

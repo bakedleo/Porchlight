@@ -208,6 +208,11 @@ impl AlertRuns {
         first
     }
 
+    /// An alert of this camera is running.
+    pub fn is_running(&self, camera: &str) -> bool {
+        self.runs.contains_key(camera)
+    }
+
     /// Events ended; `open` are the types still there.
     pub fn narrow(&mut self, camera: &str, open: &BTreeSet<AlertType>) -> Left {
         let Some(run) = self.runs.get(camera) else { return Left::Nothing };

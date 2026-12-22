@@ -320,6 +320,16 @@ pub enum MoveOutcome {
     DraggedOut,
 }
 
+/// Where a window that was only dragged counts as having started: at the size it has now. Windows
+/// gives it another one by itself on a monitor with other scaling, which is not a resize.
+pub fn drag_start(before: Rect, after: Rect, resized: bool) -> Rect {
+    if resized {
+        before
+    } else {
+        Rect::new(before.x, before.y, after.w, after.h)
+    }
+}
+
 pub fn classify_move(before: Rect, after: Rect, tolerance: i32) -> MoveOutcome {
     if (before.w - after.w).abs() > tolerance || (before.h - after.h).abs() > tolerance {
         MoveOutcome::Resized
@@ -441,6 +451,10 @@ mod stack_tests {
         assert_eq!(classify_move(a, a, 2), MoveOutcome::Unchanged);
         assert_eq!(classify_move(a, Rect::new(300, 50, 480, 270), 2), MoveOutcome::DraggedOut);
         assert_eq!(classify_move(a, Rect::new(60, 80, 520, 292), 2), MoveOutcome::Resized);
+        // dragged to a monitor with other scaling: Windows made it larger, not the user
+        let b = Rect::new(2000, 80, 720, 405);
+        assert_eq!(classify_move(drag_start(a, b, false), b, 2), MoveOutcome::DraggedOut);
+        assert_eq!(classify_move(drag_start(a, b, true), b, 2), MoveOutcome::Resized);
     }
 
     #[test]

@@ -113,6 +113,8 @@ fn main() {
             if GetLastError() == ERROR_ALREADY_EXISTS && args.after_update.is_none() {
                 let cls = app::sys::wide("PorchlightTray");
                 if let Ok(h) = FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR::null()) {
+                    // this start has the right to the foreground; the running one needs it
+                    let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(windows::Win32::UI::WindowsAndMessaging::ASFW_ANY);
                     let _ = PostMessageW(h, app::tray::WM_SHOW_SETTINGS, WPARAM(0), LPARAM(0));
                 }
                 log::info!("already running; asked it to open Settings");

@@ -22,7 +22,8 @@ from, and it talks only to your console.
   of each. Click cameras to open or close their windows; the panel stays open, so you can
   open several in a row. Snooze, close windows, history, settings and quit are in it too.
   - Drag a camera up or down to change the order. It is used wherever cameras are listed.
-  - Right-click a camera to hide it from the panel. *Settings → Camera windows* lists hidden
+  - Right-click a camera to snooze only its alerts (15 minutes, 1 hour, or until you resume
+    them; also in the right-click menu of its window), or to hide it from the panel. *Settings → Camera windows* lists hidden
     cameras, with a button to show them again. Their alerts still work as your rules say.
 - **One window per camera.** Every camera, however it was opened, has one borderless window
   of live, low-latency video (libmpv, hardware decoding).
@@ -33,6 +34,7 @@ from, and it talks only to your console.
   - An alert on a camera whose window is already open shows a light red bar along the bottom
     of that window, with what it saw (Person · Vehicle...), for the alert and the linger time.
     Alert windows have the same bar, with a countdown to closing. Hovering pauses that.
+  - Close a window while its alert is still going on, and it stays closed until the next alert.
   - At most five alert windows are open at once (the oldest gives way); windows you opened
     don't count.
 - **Where windows open**: pick a monitor and a corner (*Settings → Camera windows*). Windows
@@ -66,17 +68,21 @@ from, and it talks only to your console.
     click one to watch it live (installed copy only: Windows ties notifications to its Start
     menu shortcut; the portable zip uses a plain tray notification).
   - Each rule also sets how long the window stays after the alert (and how long the red bar
-    stays on a window that was already open), a maximum, a schedule, a cooldown, and whether
-    it starts with sound.
+    stays on a window that was already open), a maximum, days and times, a cooldown, and
+    whether it starts with sound.
+  - *Test* does what the rule does at once, with its first camera, so you can see and hear it.
   - The defaults are: doorbell ring → call; person, vehicle or animal → camera window.
-- **Quiet hours**: a schedule during which alerts only go to the history. Doorbell rings can
+- **Quiet hours**: days and times at which alerts only go to the history. Doorbell rings can
   still ring.
+- **Settings are saved as you change them**; only the connection waits for *Save and connect*.
+  A snooze goes on after a restart or an update.
 - **Doorbell calls**: the ring plays a repeating sound (yours or the built-in one) and shows
   **Answer** and **Decline** on the doorbell's window. If that window is already open, it
   turns into the call.
   - Answer turns on the doorbell's sound and opens your microphone (two-way talk) with echo
     cancellation.
   - You can choose an open mic or push-to-talk, and mute the mic or hang up at any time.
+  - If the talking cannot start (no microphone, say), the window stays open with sound.
   - A ring keeps ringing for 10 seconds by default (*Ring for* in *Doorbell and audio*);
     an unanswered ring is logged as missed.
 - **Alert history**: the last 200 alerts with a picture, grouped by day, filtered by camera
@@ -107,7 +113,7 @@ from, and it talks only to your console.
   Manager shows that one.) Start's *Recently added* entry may show
   an earlier icon, probably until you next sign in to Windows; an app cannot refresh it.
   Colors are neutral with your Windows accent color; you can pick the color scheme of any icon, or have the colors match the icon you pick.
-- **Hotkeys** you can change (Ctrl+Alt+D close alert windows, Ctrl+Alt+S snooze, Ctrl+Alt+A
+- **Hotkeys** you set by pressing them (Ctrl+Alt+D close alert windows, Ctrl+Alt+S snooze, Ctrl+Alt+A
   answer), and an option to start with Windows.
 - **Secure by default**: the console certificate is pinned the first time Porchlight connects
   (trust on first use). The API key is stored encrypted for your Windows account (DPAPI).
@@ -165,7 +171,8 @@ network (for example the UniFi Teleport or WireGuard VPN, or Tailscale).
 
 - Put the console's address as seen over the VPN in *Second address (VPN)*.
 - Porchlight tries the LAN address first, then the VPN address.
-- When the connection drops, Porchlight reconnects with backoff.
+- When the connection drops, Porchlight reconnects with backoff. When the console refuses the
+  username or password, it waits longer (1, 5, then 15 minutes), as too many tries lock the account.
 
 Porchlight does not use UniFi's cloud relay.
 
@@ -188,8 +195,8 @@ and every 6 hours. Before installing anything it checks three things:
 - that the signed version is the version offered.
 
 *Check now* in *Settings → Updates* only looks for an update and shows what is new; *Update now*
-installs it. With automatic updates, Porchlight installs one by itself when no alert window or
-call is open. It then restarts, and if the new version does not start properly it puts the old one back and skips that version. In *Settings → Updates*
+installs it. With automatic updates, Porchlight installs one by itself when no alert window,
+call, menu, settings or history window is open. It then restarts, and if the new version does not start properly it puts the old one back and skips that version. In *Settings → Updates*
 choose automatic, notify only, or off, and stable or pre-release.
 
 ## Command line

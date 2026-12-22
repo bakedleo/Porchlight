@@ -5,17 +5,21 @@ use crate::app::audio;
 use crate::app::client::ConnStatus;
 use crate::app::state::{conn_config, App};
 use crate::app::sys;
-use crate::app::ui_queue::{push, Cmd};
+use crate::app::ui_queue::{post, push, Cmd};
 use crate::app::{theme, tray};
-use crate::{Check, HistoryRow, HistoryWindow, IconTile, Look, RuleRow, SettingsWindow};
+use crate::{Check, HistoryRow, HistoryWindow, IconTile, Look, RuleRow, SchedRow, SettingsWindow};
+use porchlight::core::address::clean_address;
+use porchlight::core::misc::format_hotkey;
 use porchlight::core::model::AlertType;
-use porchlight::core::rules::{format_schedule, parse_schedule, Action, Rule};
+use porchlight::core::rules::{format_schedule, parse_schedule, Action, Rule, ScheduleWindow};
 use porchlight::core::appearance::{ThemeMode, DEFAULT_SCHEME};
 use porchlight::core::icon::{icon_style, render_icon, IconStyle, ICONS};
 use porchlight::core::panel::sort_cameras;
 use porchlight::core::placement::Corner;
 use porchlight::core::settings::{AuthMode, TalkMode, UpdateChannel, UpdateMode};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use windows::Win32::Foundation::HWND;
 
 #[derive(Debug, Clone)]
 pub enum UiAct {
@@ -24,7 +28,12 @@ pub enum UiAct {
     SelectRule(i32),
     ToggleRuleCamera(i32),
     ToggleRuleType(i32),
-    ApplyRule,
+    SaveRule,
+    TestRule,
+    SchedDay(SchedOf, i32, i32),
+    SchedTime(SchedOf, i32, i32, String),
+    SchedAdd(SchedOf),
+    SchedRemove(SchedOf, i32),
     AddRule,
     DeleteRule,
     MoveRule(i32),
@@ -34,7 +43,10 @@ pub enum UiAct {
     PreviewRing,
     TestMic,
     SaveDoorbell,
-    SaveHotkeys,
+    HotkeyListening(bool),
+    /// Which one, and its new keys ("": off).
+    Hotkey(i32, String),
+    HotkeyUnusable,
     SaveUpdates,
     CheckUpdates,
     InstallUpdate,
@@ -53,6 +65,105 @@ pub enum UiAct {
     SaveAppearance,
     PickIcon(i32),
     ShowCamera(i32),
+    /// The user picked a file or folder.
+    Picked(PickFor, std::path::PathBuf),
+}
+
+/// What a file dialog is for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PickFor {
+    Chime,
+    Ring,
+    Export,
+    Import,
+    Snapshots,
+}
+
+/// Whose schedule is edited.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SchedOf {
+    Rule,
+    Quiet,
+}
+
+static DIALOG: AtomicBool = AtomicBool::new(false);
+
+/// A file dialog of Settings is open.
+pub fn dialog_open() -> bool {
+    DIALOG.load(SeqCst)
+}
+
+/// Shows a file dialog over Settings, on a thread of its own: alerts and rings go on meanwhile.
+fn ask_file(w: &SettingsWindow, what: PickFor) {
+    if DIALOG.swap(true, SeqCst) {
+        return;
+    }
+    let owner = hwnd_of(w.window()).map(|h| h.0 as isize).unwrap_or(0);
+    let run = move || {
+        const SOUNDS: &[(&str, &str)] = &[("Sounds", "*.wav;*.mp3;*.ogg;*.m4a;*.flac")];
+        const SETTINGS: &[(&str, &str)] = &[("Settings", "*.json")];
+        let p = match what {
+            PickFor::Chime => sys::file_dialog(owner, false, "Choose a sound", SOUNDS, ""),
+            PickFor::Ring => sys::file_dialog(owner, false, "Choose a ring sound", SOUNDS, ""),
+            PickFor::Export => sys::file_dialog(owner, true, "Export settings", SETTINGS, "porchlight-settings.json"),
+            PickFor::Import => sys::file_dialog(owner, false, "Import settings", SETTINGS, ""),
+            PickFor::Snapshots => sys::folder_dialog(owner, "Save snapshots to"),
+        };
+        DIALOG.store(false, SeqCst);
+        if let Some(p) = p {
+            post(Cmd::Ui(UiAct::Picked(what, p)));
+        }
+    };
+    if std::thread::Builder::new().name("file dialog".into()).spawn(run).is_err() {
+        DIALOG.store(false, SeqCst);
+    }
+}
+
+/// A schedule as its editor shows it.
+fn sched_row(t: &ScheduleWindow, before: Option<&SchedRow>) -> SchedRow {
+    let two = |n: u16| format!("{n:02}");
+    // (a minute that is no multiple of five, from an older version, stays in the list)
+    let minutes = |m: u16, old: Option<ModelRc<SharedString>>| {
+        old.filter(|l| l.iter().any(|x| x == two(m).as_str())).unwrap_or_else(|| {
+            let mut v: Vec<u16> = (0..60).step_by(5).collect();
+            if !v.contains(&m) {
+                v.push(m);
+                v.sort();
+            }
+            strings(v.into_iter().map(two).collect())
+        })
+    };
+    let (sm, em) = (t.start_min % 60, t.end_min % 60);
+    let (starts, ends) = (minutes(sm, before.map(|b| b.start_minutes.clone())), minutes(em, before.map(|b| b.end_minutes.clone())));
+    let at = |l: &ModelRc<SharedString>, m: u16| l.iter().position(|x| x == two(m).as_str()).unwrap_or(0) as i32;
+    SchedRow {
+        days: ModelRc::new(VecModel::from((0..7).map(|d| t.days & (1 << d) != 0).collect::<Vec<_>>())),
+        start_h: (t.start_min / 60) as i32,
+        start_m: at(&starts, sm),
+        end_h: (t.end_min / 60) as i32,
+        end_m: at(&ends, em),
+        start_minutes: starts,
+        end_minutes: ends,
+        note: s(match t.start_min.cmp(&t.end_min) {
+            std::cmp::Ordering::Equal => "The whole day",
+            std::cmp::Ordering::Greater => "Until the next day",
+            std::cmp::Ordering::Less => "",
+        }),
+    }
+}
+
+/// The keys held now, as a hotkey. Ok(None): only Ctrl and the like so far. Err: not usable.
+fn held_keys() -> Result<Option<String>, ()> {
+    use porchlight::core::misc::{MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN};
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
+    let down = |vk: u32| unsafe { GetKeyState(vk as i32) < 0 };
+    let mods = [(0x11, MOD_CONTROL), (0x12, MOD_ALT), (0x10, MOD_SHIFT), (0x5B, MOD_WIN), (0x5C, MOD_WIN)].iter().filter(|(vk, _)| down(*vk)).fold(0, |a, (_, m)| a | m);
+    // (not the mouse, nor the keys above and their left and right halves)
+    let key = (0x08..=0xFE).find(|vk| !matches!(vk, 0x10..=0x12 | 0x14 | 0x5B | 0x5C | 0x90 | 0x91 | 0xA0..=0xA5) && down(*vk));
+    match key {
+        None => Ok(None),
+        Some(vk) => format_hotkey(mods, vk).map(Some).ok_or(()),
+    }
 }
 
 fn q(a: UiAct) {
@@ -89,7 +200,7 @@ pub const RULE_TYPES: &[AlertType] = &[
 ];
 
 fn rule_summary(r: &Rule, cams: &dyn Fn(&str) -> String) -> String {
-    let what = if r.types.is_empty() { "Any alert".to_string() } else { r.types.iter().map(|t| t.label()).collect::<Vec<_>>().join(", ") };
+    let what = if r.types.is_empty() { "No alert types".to_string() } else { r.types.iter().map(|t| t.label()).collect::<Vec<_>>().join(", ") };
     let on = if r.cameras.is_empty() { "all cameras".to_string() } else { r.cameras.iter().map(|c| cams(c)).collect::<Vec<_>>().join(", ") };
     let act = match r.action {
         Action::Popup => "window",
@@ -105,8 +216,16 @@ fn rule_summary(r: &Rule, cams: &dyn Fn(&str) -> String) -> String {
 }
 
 impl App {
-    pub fn open_settings(&mut self, page: i32) {
-        log::info!("open settings page {page}");
+    /// `page` None: the one it is on, or the first. What is being edited in an open window stays.
+    pub fn open_settings(&mut self, page: Option<i32>) {
+        log::info!("open settings page {page:?}");
+        if let Some(w) = self.settings_win.as_ref().filter(|w| w.window().is_visible()) {
+            if let Some(p) = page {
+                w.set_page(p);
+            }
+            bring_to_front(w.window());
+            return;
+        }
         if self.settings_win.is_none() {
             let w = match SettingsWindow::new() {
                 Ok(w) => w,
@@ -126,7 +245,7 @@ impl App {
         }
         self.restyle_windows();
         let w = self.settings_win.as_ref().unwrap();
-        w.set_page(page);
+        w.set_page(page.unwrap_or(0));
         if let Err(e) = w.show() {
             log::error!("cannot show window: {e}");
         }
@@ -136,6 +255,7 @@ impl App {
     }
 
     fn fill_settings(&mut self) {
+        self.quiet_times = parse_schedule(&self.settings.quiet.schedule).ok().filter(|t| !t.is_empty()).unwrap_or_else(|| vec![NIGHT]);
         let Some(w) = &self.settings_win else { return };
         let st = &self.settings;
         let c = &st.connection;
@@ -171,11 +291,6 @@ impl App {
         w.set_talk_mode(if db.talk_mode == TalkMode::PushToTalk { 1 } else { 0 });
         w.set_close_on_hangup(db.close_on_hang_up);
         w.set_bring_to_front(db.bring_to_front);
-        // hotkeys
-        let hk = &st.hotkeys;
-        w.set_hk_dismiss(s(&hk.dismiss));
-        w.set_hk_snooze(s(&hk.snooze));
-        w.set_hk_answer(s(&hk.answer));
         // updates
         w.set_update_mode(match st.updates.mode {
             UpdateMode::Automatic => 0,
@@ -189,7 +304,7 @@ impl App {
         w.set_snapshot_default(s(&sys::snapshots_dir().display().to_string()));
         w.set_snapshot_shown(s(&wrappable_path(if st.snapshot_dir.is_empty() { sys::snapshots_dir().display().to_string() } else { st.snapshot_dir.clone() })));
         w.set_quiet_on(st.quiet.enabled);
-        w.set_quiet_schedule(s(&st.quiet.schedule));
+        w.set_quiet_times(sched_rows(&self.quiet_times));
         w.set_quiet_doorbell(st.quiet.doorbell_rings);
         w.set_general_status(s(""));
         self.fill_appearance();
@@ -323,6 +438,7 @@ impl App {
         }
         sort_cameras(&mut cams, &self.settings.camera_order, |c| &c.0, |c| &c.1);
         self.rule_cams = cams;
+        self.rule_times = r.schedule.clone();
         self.rule_types = RULE_TYPES.iter().map(|t| (*t, r.types.contains(t))).collect();
         self.push_rule_checks();
         let w = self.settings_win.as_ref().unwrap();
@@ -337,8 +453,77 @@ impl App {
         w.set_r_cooldown(r.cooldown_s as i32);
         w.set_r_unmuted(r.start_unmuted);
         w.set_r_chime(s(r.chime.as_deref().unwrap_or("")));
-        w.set_r_schedule(s(&format_schedule(&r.schedule)));
-        w.set_r_error(s(""));
+        w.set_r_times(sched_rows(&r.schedule));
+        w.set_r_status(s(""));
+    }
+
+    /// Takes over what the rule editor has, unless something is missing in it.
+    fn save_rule(&mut self) {
+        let Some(i) = self.settings_win.as_ref().map(|w| w.get_rule_index()) else { return };
+        if i < 0 || i as usize >= self.settings.rules.len() {
+            return;
+        }
+        let r = self.read_rule();
+        let status = match &r {
+            Ok(_) => String::new(),
+            Err(e) => format!("Not saved yet: {e}"),
+        };
+        if let Ok(r) = r {
+            let cam_name = |id: &str| self.camera(id).map(|c| c.name.clone()).unwrap_or_else(|| "(removed camera)".into());
+            let row = RuleRow { name: s(&r.name), enabled: r.enabled, summary: s(&rule_summary(&r, &cam_name)) };
+            if let Some(w) = &self.settings_win {
+                w.get_rules().set_row_data(i as usize, row);
+            }
+            self.settings.rules[i as usize] = r;
+            self.save_soon();
+        }
+        self.rule_status(&status, true);
+    }
+
+    pub fn rule_status(&self, text: &str, bad: bool) {
+        if let Some(w) = &self.settings_win {
+            w.set_r_bad(bad);
+            w.set_r_status(s(text));
+        }
+    }
+
+    /// Changes a schedule and what its editor shows; `f` gets the times and says whether rows came
+    /// or went. Then it is saved like the rest of its page.
+    fn edit_times(&mut self, of: SchedOf, f: impl FnOnce(&mut Vec<ScheduleWindow>) -> bool) {
+        let times = if of == SchedOf::Rule { &mut self.rule_times } else { &mut self.quiet_times };
+        let rows_changed = f(times);
+        let Some(w) = &self.settings_win else { return };
+        let model = if of == SchedOf::Rule { w.get_r_times() } else { w.get_quiet_times() };
+        if rows_changed {
+            let rows = sched_rows(times);
+            if of == SchedOf::Rule {
+                w.set_r_times(rows);
+            } else {
+                w.set_quiet_times(rows);
+            }
+        } else {
+            for (i, t) in times.iter().enumerate() {
+                let old = model.row_data(i);
+                model.set_row_data(i, sched_row(t, old.as_ref()));
+            }
+        }
+        match of {
+            SchedOf::Rule => self.save_rule(),
+            SchedOf::Quiet => self.save_quiet(),
+        }
+    }
+
+    fn save_quiet(&mut self) {
+        let Some(w) = &self.settings_win else { return };
+        if self.quiet_times.iter().any(|t| t.days & 0x7f == 0) {
+            w.set_general_status(s("Not saved yet: Pick at least one day for each time."));
+            return;
+        }
+        w.set_general_status(s(""));
+        self.settings.quiet.enabled = w.get_quiet_on();
+        self.settings.quiet.schedule = format_schedule(&self.quiet_times);
+        self.settings.quiet.doorbell_rings = w.get_quiet_doorbell();
+        self.save_soon();
     }
 
     fn push_rule_checks(&self) {
@@ -353,7 +538,7 @@ impl App {
     fn read_rule(&self) -> Result<Rule, String> {
         let w = self.settings_win.as_ref().ok_or("no window")?;
         let name = w.get_r_name().trim().to_string();
-        let schedule = parse_schedule(&w.get_r_schedule())?;
+        let schedule = self.rule_times.clone();
         let types: Vec<AlertType> = self.rule_types.iter().filter(|(_, c)| *c).map(|(t, _)| *t).collect();
         let cameras: Vec<String> = if w.get_r_all_cameras() { vec![] } else { self.rule_cams.iter().filter(|c| c.2).map(|c| c.0.clone()).collect() };
         if !w.get_r_all_cameras() && cameras.is_empty() {
@@ -366,7 +551,7 @@ impl App {
             _ => Action::Popup,
         };
         let chime = w.get_r_chime().trim().to_string();
-        Ok(Rule {
+        let rule = Rule {
             name: if name.is_empty() { "Rule".into() } else { name },
             enabled: w.get_r_enabled(),
             cameras,
@@ -378,7 +563,11 @@ impl App {
             cooldown_s: w.get_r_cooldown().clamp(0, 3600) as u32,
             start_unmuted: w.get_r_unmuted(),
             chime: if chime.is_empty() { None } else { Some(chime) },
-        })
+        };
+        match rule.problem() {
+            Some(p) => Err(p.into()),
+            None => Ok(rule),
+        }
     }
 
     pub fn refresh_settings_status(&self) {
@@ -404,8 +593,17 @@ impl App {
         });
         let fps: Vec<String> = self.settings.connection.pinned.iter().map(|(h, f)| format!("{h}: {}", crate::app::tls::pretty_fp(f))).collect();
         w.set_fingerprints(s(&if fps.is_empty() { "No certificate pinned yet. The first one seen is trusted and remembered.".to_string() } else { fps.join("\n") }));
+        w.set_hk_dismiss(s(&self.settings.hotkeys.dismiss));
+        w.set_hk_snooze(s(&self.settings.hotkeys.snooze));
+        w.set_hk_answer(s(&self.settings.hotkeys.answer));
         w.set_hk_status(s(&self.hotkey_status));
         w.set_rec_status(s(&self.rec_status));
+    }
+
+    /// The user is on the hotkeys page of Settings.
+    pub fn hotkey_page_active(&self) -> bool {
+        let front = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        self.settings_open() && self.settings_win.as_ref().map(|w| w.get_page() == 5 && hwnd_of(w.window()) == Some(front)).unwrap_or(false)
     }
 
     pub fn settings_open(&self) -> bool {
@@ -474,10 +672,18 @@ impl App {
         sort_cameras(&mut cams, &self.settings.camera_order, |c| &c.0, |c| &c.1);
         let mut names = vec!["All cameras".to_string()];
         names.extend(cams.iter().map(|c| c.1.clone()));
-        let ci = (w.get_camera_filter().max(0) as usize).min(cams.len());
-        if w.get_camera_filters().row_count() != names.len() {
+        // the camera chosen stays chosen when the list changes (cameras moved, renamed, added)
+        let mut shown = self.filter_cams.borrow_mut();
+        let chosen = (w.get_camera_filter().max(0) as usize).checked_sub(1).and_then(|i| shown.get(i).cloned());
+        let ci = chosen.and_then(|id| cams.iter().position(|c| c.0 == id)).map(|i| i + 1).unwrap_or(0);
+        if !w.get_camera_filters().iter().eq(names.iter().map(|n| s(n))) {
             w.set_camera_filters(strings(names));
         }
+        if w.get_camera_filter() != ci as i32 {
+            w.set_camera_filter(ci as i32);
+        }
+        *shown = cams.iter().map(|c| c.0.clone()).collect();
+        drop(shown);
         let cam_id = if ci == 0 { None } else { cams.get(ci - 1).map(|c| c.0.clone()) };
         let kind = w.get_kind_filter();
         let kind_ok = |types: &[AlertType]| -> bool {
@@ -563,11 +769,13 @@ impl App {
                 let Some(w) = &self.settings_win else { return };
                 let mut addrs = vec![];
                 for a in [w.get_address1(), w.get_address2()] {
-                    let a = a.trim().trim_start_matches("https://").trim_end_matches('/').to_string();
-                    if !a.is_empty() {
+                    let a = clean_address(&a);
+                    if !a.is_empty() && !addrs.contains(&a) {
                         addrs.push(a);
                     }
                 }
+                w.set_address1(s(addrs.first().map(|x| x.as_str()).unwrap_or("")));
+                w.set_address2(s(addrs.get(1).map(|x| x.as_str()).unwrap_or("")));
                 let c = &mut self.settings.connection;
                 c.addresses = addrs;
                 c.auth = if w.get_auth_mode() == 1 { AuthMode::Password } else { AuthMode::ApiKey };
@@ -587,15 +795,7 @@ impl App {
                 w.set_api_key_saved(!c.api_key_enc.is_empty());
                 w.set_password_saved(!c.password_enc.is_empty());
                 self.save();
-                self.recordings = crate::app::state::make_recordings(&self.settings);
-                self.check_recordings = self.settings.connection.auth == AuthMode::ApiKey;
-                self.rec_status.clear();
-                self.reset_past();
-                self.refresh_history();
-                if !self.args.demo {
-                    self.client.reconfigure(conn_config(&self.settings));
-                }
-                self.refresh_settings_status();
+                self.connection_changed();
             }
             UiAct::ForgetPins => {
                 self.settings.connection.pinned.clear();
@@ -614,34 +814,50 @@ impl App {
                     w.set_r_all_cameras(false);
                 }
                 self.push_rule_checks();
+                self.save_rule();
             }
             UiAct::ToggleRuleType(i) => {
                 if let Some(c) = self.rule_types.get_mut(i as usize) {
                     c.1 = !c.1;
                 }
                 self.push_rule_checks();
+                self.save_rule();
             }
-            UiAct::ApplyRule => {
-                let Some(i) = self.settings_win.as_ref().map(|w| w.get_rule_index()) else { return };
-                if i < 0 || i as usize >= self.settings.rules.len() {
-                    return;
-                }
+            UiAct::SaveRule => self.save_rule(),
+            UiAct::TestRule => {
+                let i = self.settings_win.as_ref().map(|w| w.get_rule_index()).unwrap_or(-1);
                 match self.read_rule() {
+                    Err(e) => self.rule_status(&format!("Not saved yet: {e}"), true),
+                    Ok(_) if i < 0 => {}
                     Ok(r) => {
-                        self.settings.rules[i as usize] = r;
-                        self.save();
-                        self.fill_rules(i);
-                        if let Some(w) = &self.settings_win {
-                            w.set_r_error(s("Saved."));
-                        }
-                    }
-                    Err(e) => {
-                        if let Some(w) = &self.settings_win {
-                            w.set_r_error(s(&e));
-                        }
+                        let (text, ok) = self.test_rule(&r);
+                        self.rule_status(&text, !ok);
                     }
                 }
             }
+            UiAct::SchedDay(of, i, d) => self.edit_times(of, |t| {
+                if let Some(t) = t.get_mut(i as usize) {
+                    t.days ^= 1 << d;
+                }
+                false
+            }),
+            UiAct::SchedTime(of, i, part, v) => self.edit_times(of, |t| {
+                if let (Some(t), Ok(v)) = (t.get_mut(i as usize), v.parse::<u16>()) {
+                    let at = if part < 2 { &mut t.start_min } else { &mut t.end_min };
+                    *at = if part % 2 == 0 { v * 60 + *at % 60 } else { *at / 60 * 60 + v };
+                }
+                false
+            }),
+            UiAct::SchedAdd(of) => self.edit_times(of, |t| {
+                t.push(NIGHT);
+                true
+            }),
+            UiAct::SchedRemove(of, i) => self.edit_times(of, |t| {
+                if (i as usize) < t.len() {
+                    t.remove(i as usize);
+                }
+                true
+            }),
             UiAct::AddRule => {
                 self.settings.rules.insert(0, Rule::new("New rule", &[AlertType::Person], Action::Popup));
                 self.save();
@@ -665,10 +881,8 @@ impl App {
                 }
             }
             UiAct::BrowseChime => {
-                if let Some(p) = sys::file_dialog(false, "Choose a sound", &[("Sounds", "*.wav;*.mp3;*.ogg;*.m4a;*.flac")], "") {
-                    if let Some(w) = &self.settings_win {
-                        w.set_r_chime(s(&p.display().to_string()));
-                    }
+                if let Some(w) = &self.settings_win {
+                    ask_file(w, PickFor::Chime);
                 }
             }
             UiAct::SavePopups => {
@@ -680,17 +894,15 @@ impl App {
                 self.settings.windows.corner = Corner::ALL.get(w.get_corner_index().max(0) as usize).copied().unwrap_or_default();
                 self.settings.windows.default_width = w.get_popup_width().clamp(240, 1600);
                 self.settings.windows.chime = w.get_popup_chime();
-                self.save();
+                self.save_soon();
                 if self.settings.windows != before {
                     // open windows move to the new corner / monitor / width right away
                     self.restack_all();
                 }
             }
             UiAct::BrowseRing => {
-                if let Some(p) = sys::file_dialog(false, "Choose a ring sound", &[("Sounds", "*.wav;*.mp3;*.ogg;*.m4a;*.flac")], "") {
-                    if let Some(w) = &self.settings_win {
-                        w.set_ring_sound(s(&p.display().to_string()));
-                    }
+                if let Some(w) = &self.settings_win {
+                    ask_file(w, PickFor::Ring);
                 }
             }
             UiAct::PreviewRing => {
@@ -738,17 +950,33 @@ impl App {
                 db.talk_mode = if w.get_talk_mode() == 1 { TalkMode::PushToTalk } else { TalkMode::OpenMic };
                 db.close_on_hang_up = w.get_close_on_hangup();
                 db.bring_to_front = w.get_bring_to_front();
-                self.save();
+                self.save_soon();
             }
-            UiAct::SaveHotkeys => {
-                let Some(w) = &self.settings_win else { return };
+            UiAct::HotkeyListening(on) => {
+                if on {
+                    // off meanwhile: pressing one is to end up in the box
+                    self.hotkeys_off = true;
+                    tray::set_hotkeys(&[]);
+                } else {
+                    self.apply_hotkeys();
+                    self.refresh_settings_status();
+                }
+            }
+            UiAct::Hotkey(i, keys) => {
                 let hk = &mut self.settings.hotkeys;
-                hk.dismiss = w.get_hk_dismiss().trim().to_string();
-                hk.snooze = w.get_hk_snooze().trim().to_string();
-                hk.answer = w.get_hk_answer().trim().to_string();
+                *match i {
+                    0 => &mut hk.dismiss,
+                    1 => &mut hk.snooze,
+                    _ => &mut hk.answer,
+                } = keys;
                 self.save();
                 self.apply_hotkeys();
                 self.refresh_settings_status();
+            }
+            UiAct::HotkeyUnusable => {
+                if let Some(w) = &self.settings_win {
+                    w.set_hk_status(s("Hold Ctrl, Alt or the Windows key with it. F1 to F24 also work alone."));
+                }
             }
             UiAct::SaveUpdates => {
                 let Some(w) = &self.settings_win else { return };
@@ -777,44 +1005,22 @@ impl App {
                 }
             }
             UiAct::Export => {
-                if let Some(p) = sys::file_dialog(true, "Export settings", &[("Settings", "*.json")], "porchlight-settings.json") {
-                    let msg = match std::fs::write(&p, self.settings.export_json()) {
-                        Ok(()) => format!("Exported to {} (without the API key or password).", p.display()),
-                        Err(e) => format!("Export failed: {e}"),
-                    };
-                    if let Some(w) = &self.settings_win {
-                        w.set_about_status(s(&msg));
-                    }
+                if let Some(w) = &self.settings_win {
+                    ask_file(w, PickFor::Export);
                 }
             }
+            UiAct::Picked(what, p) => self.on_picked(what, p),
             UiAct::Import => {
-                if let Some(p) = sys::file_dialog(false, "Import settings", &[("Settings", "*.json")], "") {
-                    let r = std::fs::read_to_string(&p).map_err(anyhow::Error::from).and_then(|t| self.settings.import_json(&t));
-                    let msg = match r {
-                        Ok(new) => {
-                            let addr_changed = new.connection.addresses != self.settings.connection.addresses;
-                            self.settings = new;
-                            self.save();
-                            self.apply_hotkeys();
-                            if addr_changed && !self.args.demo {
-                                self.client.reconfigure(conn_config(&self.settings));
-                            }
-                            theme::set_appearance(&self.settings.appearance);
-                            self.restyle();
-                            self.fill_settings();
-                            "Imported. Your saved API key and password were kept.".to_string()
-                        }
-                        Err(e) => format!("Import failed: {e:#}"),
-                    };
-                    if let Some(w) = &self.settings_win {
-                        w.set_about_status(s(&msg));
-                    }
+                if let Some(w) = &self.settings_win {
+                    ask_file(w, PickFor::Import);
                 }
             }
             UiAct::OpenLogFolder => sys::open_url(&sys::data_dir().display().to_string()),
             UiAct::SettingsClosed => {
                 self.mic_test = None;
                 self.sound = None;
+                self.apply_hotkeys();
+                self.save();
                 if let Some(w) = &self.settings_win {
                     w.set_mic_testing(false);
                 }
@@ -823,13 +1029,8 @@ impl App {
             UiAct::HistoryFilter => self.refresh_history(),
             UiAct::HistoryMore => self.more_past(),
             UiAct::BrowseSnapshots => {
-                if let Some(p) = sys::folder_dialog("Save snapshots to") {
-                    self.settings.snapshot_dir = p.display().to_string();
-                    self.save();
-                    if let Some(w) = &self.settings_win {
-                        w.set_snapshot_dir(s(&self.settings.snapshot_dir));
-                        w.set_snapshot_shown(s(&wrappable_path(self.settings.snapshot_dir.clone())));
-                    }
+                if let Some(w) = &self.settings_win {
+                    ask_file(w, PickFor::Snapshots);
                 }
             }
             UiAct::OpenSnapshots => {
@@ -837,24 +1038,7 @@ impl App {
                 let _ = std::fs::create_dir_all(&d);
                 sys::open_url(&d.display().to_string());
             }
-            UiAct::SaveGeneral => {
-                let Some(w) = &self.settings_win else { return };
-                let sched = w.get_quiet_schedule().trim().to_string();
-                let on = w.get_quiet_on();
-                match parse_schedule(&sched) {
-                    Ok(ws) if on && ws.is_empty() => {
-                        w.set_general_status(s("Give the quiet hours a time, e.g. daily 23:00-07:00."));
-                    }
-                    Ok(_) => {
-                        self.settings.quiet.enabled = on;
-                        self.settings.quiet.schedule = sched;
-                        self.settings.quiet.doorbell_rings = w.get_quiet_doorbell();
-                        self.save();
-                        w.set_general_status(s(if on { "Quiet hours saved." } else { "Quiet hours are off." }));
-                    }
-                    Err(e) => w.set_general_status(s(&e)),
-                }
-            }
+            UiAct::SaveGeneral => self.save_quiet(),
             UiAct::SaveAppearance => {
                 let Some(w) = &self.settings_win else { return };
                 let a = &mut self.settings.appearance;
@@ -894,6 +1078,78 @@ impl App {
 }
 
 impl App {
+    /// The console, or how to sign in to it, is another one now.
+    fn connection_changed(&mut self) {
+        self.recordings = crate::app::state::make_recordings(&self.settings);
+        self.check_recordings = self.settings.connection.auth == AuthMode::ApiKey;
+        self.rec_status.clear();
+        self.reset_past();
+        self.refresh_history();
+        if !self.args.demo {
+            self.client.reconfigure(conn_config(&self.settings));
+        }
+        self.refresh_settings_status();
+    }
+
+    /// The user picked a file or folder in a dialog of Settings.
+    fn on_picked(&mut self, what: PickFor, p: std::path::PathBuf) {
+        let Some(w) = &self.settings_win else { return };
+        let path = p.display().to_string();
+        match what {
+            PickFor::Chime => {
+                w.set_r_chime(s(&path));
+                self.save_rule();
+            }
+            PickFor::Ring => {
+                w.set_ring_sound(s(&path));
+                self.on_ui(UiAct::SaveDoorbell);
+            }
+            PickFor::Snapshots => {
+                w.set_snapshot_dir(s(&path));
+                w.set_snapshot_shown(s(&wrappable_path(path.clone())));
+                self.settings.snapshot_dir = path;
+                self.save();
+            }
+            PickFor::Export => {
+                w.set_about_status(s(&match std::fs::write(&p, self.settings.export_json()) {
+                    Ok(()) => format!("Exported to {path} (without the API key or password)."),
+                    Err(e) => format!("Export failed: {e}"),
+                }));
+            }
+            PickFor::Import => {
+                let r = std::fs::read_to_string(&p).map_err(anyhow::Error::from).and_then(|t| self.settings.import_json(&t));
+                let msg = match r {
+                    Ok(new) => self.import(new),
+                    Err(e) => format!("Import failed: {e:#}"),
+                };
+                if let Some(w) = &self.settings_win {
+                    w.set_about_status(s(&msg));
+                }
+            }
+        }
+    }
+
+    /// Everything goes by the imported settings at once. What to tell the user.
+    fn import(&mut self, new: porchlight::core::settings::Settings) -> String {
+        let old = std::mem::replace(&mut self.settings, new);
+        self.save();
+        self.apply_hotkeys();
+        if conn_config(&old) != conn_config(&self.settings) {
+            self.connection_changed();
+        }
+        self.restack_all();
+        theme::set_appearance(&self.settings.appearance);
+        self.restyle();
+        self.fill_settings();
+        self.refresh_history();
+        let c = &self.settings.connection;
+        if !c.username.is_empty() && c.password_enc.is_empty() {
+            format!("Imported. The password of {} is still needed: enter it under Connection.", c.username)
+        } else {
+            "Imported. Your saved API key and password were kept.".to_string()
+        }
+    }
+
     fn appearance_changed(&mut self) {
         self.save();
         theme::set_appearance(&self.settings.appearance);
@@ -920,16 +1176,22 @@ fn set_widget_accent(w: &slint::Window, c: slint::Color) {
 /// Icon, title bar theme and accent of a Slint window. False while its native window does not
 /// exist yet (Slint makes it a moment after `show`).
 fn style_window(w: &slint::Window, p: &theme::Palette) -> bool {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     set_widget_accent(w, rgb(p.accent));
-    let handle = w.window_handle();
-    let Ok(h) = handle.window_handle() else { return false };
-    if let RawWindowHandle::Win32(h) = h.as_raw() {
-        let hwnd = windows::Win32::Foundation::HWND(h.hwnd.get() as *mut _);
-        tray::set_window_icon(hwnd);
-        sys::set_title_bar(hwnd, p.dark, p.bg, p.text);
-    }
+    let Some(hwnd) = hwnd_of(w) else { return false };
+    tray::set_window_icon(hwnd);
+    sys::set_title_bar(hwnd, p.dark, p.bg, p.text);
     true
+}
+
+/// The native window, once there is one.
+fn hwnd_of(w: &slint::Window) -> Option<HWND> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = w.window_handle();
+    let h = handle.window_handle().ok()?;
+    match h.as_raw() {
+        RawWindowHandle::Win32(h) => Some(HWND(h.hwnd.get() as *mut _)),
+        _ => None,
+    }
 }
 
 fn wire_settings(w: &SettingsWindow) {
@@ -938,7 +1200,13 @@ fn wire_settings(w: &SettingsWindow) {
     w.on_select_rule(|i| q(UiAct::SelectRule(i)));
     w.on_toggle_rule_camera(|i| q(UiAct::ToggleRuleCamera(i)));
     w.on_toggle_rule_type(|i| q(UiAct::ToggleRuleType(i)));
-    w.on_apply_rule(|| q(UiAct::ApplyRule));
+    w.on_save_rule(|| q(UiAct::SaveRule));
+    w.on_test_rule(|| q(UiAct::TestRule));
+    let of = |n: i32| if n == 0 { SchedOf::Rule } else { SchedOf::Quiet };
+    w.on_sched_day(move |n, i, d| q(UiAct::SchedDay(of(n), i, d)));
+    w.on_sched_time(move |n, i, part, v| q(UiAct::SchedTime(of(n), i, part, v.to_string())));
+    w.on_sched_add(move |n| q(UiAct::SchedAdd(of(n))));
+    w.on_sched_remove(move |n, i| q(UiAct::SchedRemove(of(n), i)));
     w.on_add_rule(|| q(UiAct::AddRule));
     w.on_delete_rule(|| q(UiAct::DeleteRule));
     w.on_move_rule(|d| q(UiAct::MoveRule(d)));
@@ -948,7 +1216,19 @@ fn wire_settings(w: &SettingsWindow) {
     w.on_preview_ring(|| q(UiAct::PreviewRing));
     w.on_test_mic(|| q(UiAct::TestMic));
     w.on_save_doorbell(|| q(UiAct::SaveDoorbell));
-    w.on_save_hotkeys(|| q(UiAct::SaveHotkeys));
+    w.on_hotkey_listening(|on| q(UiAct::HotkeyListening(on)));
+    w.on_hotkey_off(|i| q(UiAct::Hotkey(i, String::new())));
+    w.on_hotkey_pressed(|i| match held_keys() {
+        Ok(Some(keys)) => {
+            q(UiAct::Hotkey(i, keys));
+            true
+        }
+        Ok(None) => false,
+        Err(()) => {
+            q(UiAct::HotkeyUnusable);
+            false
+        }
+    });
     w.on_save_updates(|| q(UiAct::SaveUpdates));
     w.on_check_updates(|| q(UiAct::CheckUpdates));
     w.on_install_update(|| q(UiAct::InstallUpdate));
@@ -968,9 +1248,25 @@ fn wire_settings(w: &SettingsWindow) {
     });
 }
 
+/// (A window shown for the first time has no native window yet, and comes to the front by itself.)
 fn bring_to_front(w: &slint::Window) {
-    // winit brings a newly shown window forward; for a hidden-then-shown window ask again.
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE};
     w.set_minimized(false);
+    if let Some(h) = hwnd_of(w) {
+        unsafe {
+            if IsIconic(h).as_bool() {
+                let _ = ShowWindow(h, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(h);
+        }
+    }
+}
+
+/// A new time in a schedule starts as this: every day, 23:00 to 07:00.
+const NIGHT: ScheduleWindow = ScheduleWindow { days: 0x7f, start_min: 23 * 60, end_min: 7 * 60 };
+
+fn sched_rows(times: &[ScheduleWindow]) -> ModelRc<SchedRow> {
+    ModelRc::new(VecModel::from(times.iter().map(|t| sched_row(t, None)).collect::<Vec<_>>()))
 }
 
 

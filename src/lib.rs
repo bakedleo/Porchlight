@@ -1,6 +1,7 @@
 //! Porchlight core: everything that does not touch Windows, so it can be unit-tested anywhere.
 
 pub mod core {
+    pub mod address;
     pub mod appearance;
     pub mod clip;
     pub mod past;
@@ -14,6 +15,7 @@ pub mod core {
     pub mod protect;
     pub mod rules;
     pub mod settings;
+    pub mod snooze;
     pub mod thumbs;
     pub mod update;
     pub mod zoom;

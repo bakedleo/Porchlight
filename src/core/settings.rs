@@ -4,6 +4,7 @@
 use crate::core::appearance::{Appearance, DEFAULT_SCHEME};
 use crate::core::placement::Corner;
 use crate::core::rules::{default_rules, Rule};
+use crate::core::snooze::Snoozes;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -191,6 +192,7 @@ pub struct Settings {
     pub hidden_cameras: Vec<String>,
     /// The alert history was cleared then (ms): older detections from the console are left out.
     pub history_cleared_ms: i64,
+    pub snooze: Snoozes,
 }
 
 impl Default for Settings {
@@ -210,6 +212,7 @@ impl Default for Settings {
             camera_order: vec![],
             hidden_cameras: vec![],
             history_cleared_ms: 0,
+            snooze: Snoozes::default(),
         }
     }
 }
@@ -253,16 +256,25 @@ impl Settings {
         s.connection.password_enc.clear();
         s.connection.pinned.clear();
         s.updates.bad_versions.clear();
+        s.history_cleared_ms = 0;
+        s.snooze = Snoozes::default();
         s.to_json()
     }
 
-    /// Imports an exported file, keeping this PC's secrets and pins.
+    /// Imports an exported file, keeping what is this PC's own: secrets, pins, its history and
+    /// snoozes. (The password goes when the file names another user: it is not theirs.)
     pub fn import_json(&self, json: &str) -> anyhow::Result<Settings> {
         let mut s = Settings::from_json(json)?;
         s.connection.api_key_enc = self.connection.api_key_enc.clone();
-        s.connection.password_enc = self.connection.password_enc.clone();
+        if s.connection.username == self.connection.username {
+            s.connection.password_enc = self.connection.password_enc.clone();
+        } else {
+            s.connection.password_enc.clear();
+        }
         s.connection.pinned = self.connection.pinned.clone();
         s.updates.bad_versions = self.updates.bad_versions.clone();
+        s.history_cleared_ms = self.history_cleared_ms;
+        s.snooze = self.snooze.clone();
         Ok(s)
     }
 }
@@ -295,6 +307,24 @@ mod tests {
         let imported = other.import_json(&out).unwrap();
         assert_eq!(imported.connection.addresses, vec!["192.168.1.1".to_string()]);
         assert_eq!(imported.connection.api_key_enc, "LOCAL");
+    }
+
+    #[test]
+    fn import_keeps_what_is_this_pcs_own() {
+        let mut from = Settings::default();
+        from.connection.username = "viewer".into();
+        from.history_cleared_ms = 5;
+        from.snooze.all = Some(9);
+        let mut to = Settings { history_cleared_ms: 7, ..Default::default() };
+        to.connection.password_enc = "PW".into();
+        to.connection.username = "viewer".into();
+        to.snooze.set_camera("a", Some(8));
+        let got = to.import_json(&from.export_json()).unwrap();
+        assert_eq!((got.history_cleared_ms, &got.snooze, got.connection.password_enc.as_str()), (7, &to.snooze, "PW"));
+        // another user: not with this one's password
+        from.connection.username = "other".into();
+        let got = to.import_json(&from.to_json()).unwrap();
+        assert_eq!((got.connection.username.as_str(), got.connection.password_enc.as_str()), ("other", ""));
     }
 
     #[test]
