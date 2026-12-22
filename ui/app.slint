@@ -1070,8 +1070,10 @@ export component HistoryWindow inherits Window {
     in property <string> footer-button;
     callback open-entry(string, string);
     callback more();
-    callback scrolled(float, float);
-    public function tell-scroll() { list.tell(); }
+    // the part of the list on screen, as fractions of its height (the app asks: following every
+    // change here kept the list from ever being drawn)
+    public pure function shown-from() -> float { return -list.content-y / max(1px, list.content-height); }
+    public pure function shown-to() -> float { return (-list.content-y + list.visible-height) / max(1px, list.content-height); }
     callback filter-changed();
     callback clear();
 
@@ -1103,11 +1105,6 @@ export component HistoryWindow inherits Window {
             }
         }
         list := ListView {
-            property <length> shown-to: -self.content-y + self.visible-height;
-            function tell() { root.scrolled(-self.content-y / max(1px, self.content-height), self.shown-to / max(1px, self.content-height)); }
-            changed content-y => { self.tell(); }
-            changed content-height => { self.tell(); }
-            changed visible-height => { self.tell(); }
             for r[i] in root.rows: VerticalLayout {
                 padding-top: r.first-of-day ? 10px : 0px;
                 padding-bottom: 4px;

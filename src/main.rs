@@ -106,7 +106,9 @@ fn main() {
     // The demo runs beside a real instance; an update hand-over shares the mutex with the old process.
     if !args.demo {
         unsafe {
-            let name = app::sys::wide("Local\\PorchlightSingleInstance");
+            // (a copy with its own folders is a test copy, and runs beside the real one)
+            let home = std::env::var("PORCHLIGHT_HOME").unwrap_or_default().replace(['\\', '/', ':'], "_");
+            let name = app::sys::wide(&format!("Local\\PorchlightSingleInstance{home}"));
             let _m = CreateMutexW(None, false, PCWSTR(name.as_ptr()));
             if GetLastError() == ERROR_ALREADY_EXISTS && args.after_update.is_none() {
                 let cls = app::sys::wide("PorchlightTray");
@@ -193,7 +195,6 @@ fn run_script(script: &str) {
             "quit" => push(Cmd::Menu(99)),
             "clip" => push(Cmd::Clip(arg.parse().unwrap_or(0))),
             "older" => push(Cmd::Ui(app::ui::UiAct::HistoryMore)),
-            "scroll" => push(Cmd::Ui(app::ui::UiAct::HistoryScrolled(0.0, 1.0))),
             "history" => push(Cmd::FillHistory(arg.parse().unwrap_or(10))),
             // stands in for the Windows theme; the app looks again when Windows sends WM_SETTINGCHANGE
             "wintheme" => std::env::set_var("PORCHLIGHT_THEME", arg),

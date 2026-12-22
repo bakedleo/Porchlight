@@ -49,7 +49,7 @@ pub enum Cmd {
     RecordingsChecked(Result<(), String>),
     /// Past detections from the console.
     Past { run: u64, result: Result<crate::app::past::PastPage, String> },
-    PastPicture { run: u64, id: String, jpeg: Option<Vec<u8>> },
+    PastPicture { pic: crate::app::past::Pic, pixels: Option<crate::app::past::Pixels> },
     /// Test hook: opens this line of the alert history.
     Clip(usize),
     MicLevel { level: f32 },
@@ -105,6 +105,21 @@ pub fn post(c: Cmd) {
     });
 }
 
+/// "PastPicture": stops writing after the name, as a command can hold a whole picture.
+fn name_of(c: &Cmd) -> String {
+    struct Start(String);
+    impl std::fmt::Write for Start {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            let n = s.chars().take_while(|c| c.is_alphanumeric()).count();
+            self.0.push_str(&s[..n]);
+            if n == s.len() { Ok(()) } else { Err(std::fmt::Error) }
+        }
+    }
+    let mut w = Start(String::new());
+    let _ = std::fmt::write(&mut w, format_args!("{c:?}"));
+    w.0
+}
+
 pub fn drain() {
     SCHEDULED.with(|s| *s.borrow_mut() = false);
     loop {
@@ -125,7 +140,13 @@ pub fn drain() {
         }
         if let Some(mut h) = handler {
             for c in batch {
+                let what = name_of(&c);
+                let t = std::time::Instant::now();
                 h(c);
+                let ms = t.elapsed().as_millis();
+                if ms > 30 {
+                    log::debug!("slow: {what} took {ms} ms");
+                }
             }
             HANDLER.with(|x| {
                 let mut slot = x.borrow_mut();

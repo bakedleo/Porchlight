@@ -3,6 +3,7 @@
 
 use crate::app::state::App;
 use crate::app::sys::{mono_ms, now_ms};
+use crate::app::ui_queue::{post, Cmd};
 use porchlight::core::misc::HistoryEntry;
 use porchlight::core::past::{covered, kinds_for, rule_types, PastEvent};
 use porchlight::core::rules::Rule;
@@ -16,6 +17,30 @@ const REACH_MS: i64 = 400 * 86_400_000;
 const PICTURES_AT_ONCE: usize = 4;
 const PICTURES_KEPT: usize = 400;
 const PICTURE_W: u32 = 208;
+
+/// Where the picture of a line comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Pic {
+    /// A file of Porchlight's own.
+    File(String),
+    /// The console's event.
+    Event(String),
+}
+
+/// Width, height, RGBA.
+pub type Pixels = (u32, u32, Vec<u8>);
+
+/// Decodes a picture at the size the list needs. Not for the UI thread.
+pub fn small_pixels(bytes: &[u8]) -> Option<Pixels> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let (w, h) = (img.width(), img.height());
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let img = if w > PICTURE_W { img.thumbnail_exact(PICTURE_W, (PICTURE_W as u64 * h as u64 / w as u64).max(1) as u32) } else { img };
+    let px = img.into_rgba8();
+    Some((px.width(), px.height(), px.into_raw()))
+}
 
 /// What one round of asking brought.
 #[derive(Debug)]
@@ -44,17 +69,17 @@ pub struct Past {
     pub oldest: Option<i64>,
     loaded_at: Option<u64>,
     rules: Vec<Rule>,
-    pics: HashMap<String, slint::Image>,
-    pic_order: VecDeque<String>,
+    pics: HashMap<Pic, slint::Image>,
+    pic_order: VecDeque<Pic>,
     /// Asked for already (the answer may have been: none).
-    pic_asked: HashSet<String>,
-    pic_queue: Vec<String>,
+    pic_asked: HashSet<Pic>,
+    pic_queue: Vec<Pic>,
     pic_running: usize,
 }
 
 impl Past {
-    pub fn picture(&self, id: &str) -> Option<&slint::Image> {
-        self.pics.get(id)
+    pub fn picture(&self, p: &Pic) -> Option<&slint::Image> {
+        self.pics.get(p)
     }
 }
 
@@ -214,35 +239,47 @@ impl App {
         }
     }
 
-    /// The part of the list on screen, as fractions of its height: gets the pictures there.
-    pub fn past_scrolled(&mut self, from: f32, to: f32) {
-        let ids = self.row_ids.borrow();
-        let n = ids.len() as f32;
+    /// Gets the pictures of the lines on screen. (Asked a few times a second.)
+    pub fn load_shown_pictures(&mut self) {
+        if !self.history_visible() {
+            return;
+        }
+        let Some(w) = &self.history_win else { return };
+        let (from, to) = (w.invoke_shown_from(), w.invoke_shown_to());
+        let rows = self.row_pics.borrow();
+        let n = rows.len() as f32;
         // (the list only estimates its height: some lines more on both sides)
-        let a = ((from * n).max(0.0) as usize).saturating_sub(6).min(ids.len());
-        let b = ((to * n).max(0.0) as usize + 7).min(ids.len());
-        let want: Vec<String> = ids.get(a..b.max(a)).unwrap_or_default().iter().flatten().filter(|id| !self.past.pic_asked.contains(*id)).cloned().collect();
-        drop(ids);
-        self.past.pic_queue = want;
+        let a = ((from * n).max(0.0) as usize).saturating_sub(6).min(rows.len());
+        let b = ((to * n).max(0.0) as usize + 7).min(rows.len()).max(a);
+        self.past.pic_queue = rows[a..b].iter().flatten().filter(|p| !self.past.pic_asked.contains(*p)).cloned().collect();
+        drop(rows);
         self.pump_pictures();
     }
 
     fn pump_pictures(&mut self) {
         while self.past.pic_running < PICTURES_AT_ONCE && !self.past.pic_queue.is_empty() {
-            let id = self.past.pic_queue.remove(0);
-            if self.past.pic_asked.insert(id.clone()) {
-                self.past.pic_running += 1;
-                self.recordings.picture(&self.client, self.past.run, id, PICTURE_W);
+            let pic = self.past.pic_queue.remove(0);
+            if !self.past.pic_asked.insert(pic.clone()) {
+                continue;
+            }
+            self.past.pic_running += 1;
+            match pic {
+                Pic::Event(id) => self.recordings.picture(&self.client, id),
+                Pic::File(path) => {
+                    self.client.rt.spawn_blocking(move || {
+                        let pixels = std::fs::read(&path).ok().and_then(|b| small_pixels(&b));
+                        post(Cmd::PastPicture { pic: Pic::File(path), pixels });
+                    });
+                }
             }
         }
     }
 
-    pub fn on_past_picture(&mut self, run: u64, id: String, jpeg: Option<Vec<u8>>) {
+    pub fn on_past_picture(&mut self, pic: Pic, pixels: Option<Pixels>) {
         self.past.pic_running = self.past.pic_running.saturating_sub(1);
-        let _ = run; // an id is an id: a picture from an earlier run is as good
-        if let Some(px) = jpeg.and_then(|j| image::load_from_memory(&j).ok()).map(|i| i.to_rgba8()) {
-            let img = slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(&px, px.width(), px.height()));
-            let row = self.row_ids.borrow().iter().position(|r| r.as_deref() == Some(id.as_str()));
+        if let Some((w, h, px)) = pixels {
+            let img = slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(&px, w, h));
+            let row = self.row_pics.borrow().iter().position(|r| r.as_ref() == Some(&pic));
             if let (Some(i), Some(w)) = (row, &self.history_win) {
                 let rows = w.get_rows();
                 if let Some(mut r) = rows.row_data(i) {
@@ -251,8 +288,8 @@ impl App {
                     rows.set_row_data(i, r);
                 }
             }
-            self.past.pics.insert(id.clone(), img);
-            self.past.pic_order.push_back(id);
+            self.past.pics.insert(pic.clone(), img);
+            self.past.pic_order.push_back(pic);
             if self.past.pic_order.len() > PICTURES_KEPT {
                 if let Some(old) = self.past.pic_order.pop_front() {
                     self.past.pics.remove(&old);

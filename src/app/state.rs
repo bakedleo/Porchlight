@@ -121,8 +121,8 @@ pub struct App {
     clip_hinted: bool,
     /// Past detections from the console, for the history.
     pub past: crate::app::past::Past,
-    /// The console's event behind each line of the history window (None: Porchlight's own line).
-    pub row_ids: std::cell::RefCell<Vec<Option<String>>>,
+    /// The picture of each line of the history window.
+    pub row_pics: std::cell::RefCell<Vec<Option<crate::app::past::Pic>>>,
     pub args: Args,
     started: u64,
     after_update_signalled: bool,
@@ -134,8 +134,6 @@ pub struct App {
     /// Camera window whose right-click menu is open.
     menu_view: Option<u64>,
     fly_thumbs: HashMap<String, (std::rc::Rc<flyout::Thumb>, u64)>,
-    /// Decoded history pictures by path.
-    pub history_pics: std::cell::RefCell<HashMap<String, slint::Image>>,
     /// The Settings and history windows have the current theme on their title bars.
     pub styled: std::cell::Cell<bool>,
     fly_fetching: std::collections::HashSet<String>,
@@ -174,7 +172,7 @@ impl App {
             check_recordings: false,
             clip_hinted: false,
             past: Default::default(),
-            row_ids: Default::default(),
+            row_pics: Default::default(),
             settings,
             settings_path,
             rt,
@@ -213,7 +211,6 @@ impl App {
             speaker_devices: vec![],
             menu_view: None,
             fly_thumbs: HashMap::new(),
-            history_pics: Default::default(),
             styled: std::cell::Cell::new(true),
             fly_fetching: Default::default(),
         };
@@ -362,7 +359,7 @@ impl App {
                 self.refresh_settings_status();
             }
             Cmd::Past { run, result } => self.on_past(run, result),
-            Cmd::PastPicture { run, id, jpeg } => self.on_past_picture(run, id, jpeg),
+            Cmd::PastPicture { pic, pixels } => self.on_past_picture(pic, pixels),
             Cmd::Clip(n) => {
                 let e = self.history_lines().get(n).map(|e| (e.camera().to_string(), e.when()));
                 if let Some((c, w)) = e {
@@ -2103,6 +2100,7 @@ impl App {
     // ---------------------------------------------------------------- tick
 
     fn tick(&mut self) {
+        self.load_shown_pictures();
         self.keep_accent();
         let now = mono_ms();
         let mut cursor = windows::Win32::Foundation::POINT::default();

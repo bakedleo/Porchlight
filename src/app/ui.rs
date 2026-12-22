@@ -47,8 +47,6 @@ pub enum UiAct {
     HistoryClear,
     HistoryFilter,
     HistoryMore,
-    /// The part of the list on screen.
-    HistoryScrolled(f32, f32),
     BrowseSnapshots,
     OpenSnapshots,
     SaveGeneral,
@@ -286,18 +284,6 @@ impl App {
         }
     }
 
-    /// A small decoded picture for a history row.
-    fn history_picture(&self, path: &str) -> Option<slint::Image> {
-        if let Some(i) = self.history_pics.borrow().get(path) {
-            return Some(i.clone());
-        }
-        let small = porchlight::core::thumbs::shrink(&std::fs::read(path).ok()?, porchlight::core::thumbs::THUMB_W)?;
-        let px = image::load_from_memory(&small).ok()?.to_rgba8();
-        let img = slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(&px, px.width(), px.height()));
-        self.history_pics.borrow_mut().insert(path.to_string(), img.clone());
-        Some(img)
-    }
-
     fn fill_devices(&mut self) {
         let Some(w) = &self.settings_win else { return };
         self.mic_devices = audio::devices(true);
@@ -455,7 +441,6 @@ impl App {
                     w.on_filter_changed(|| q(UiAct::HistoryFilter));
                     w.on_clear(|| q(UiAct::HistoryClear));
                     w.on_more(|| q(UiAct::HistoryMore));
-                    w.on_scrolled(|a, b| q(UiAct::HistoryScrolled(a, b)));
                     self.history_win = Some(w);
                 }
                 Err(e) => {
@@ -509,14 +494,13 @@ impl App {
                 _ => true,
             }
         };
-        self.history_pics.borrow_mut().retain(|p, _| self.history.iter().any(|e| e.thumbnail.as_deref() == Some(p.as_str())));
         let today = chrono::Local::now().date_naive();
         let mut last_day = None;
         let mut rows: Vec<HistoryRow> = vec![];
         let mut ids = vec![];
         let lines = self.history_lines();
         for line in &lines {
-            use crate::app::past::Line;
+            use crate::app::past::{Line, Pic};
             let (types, name, outcome) = match line {
                 Line::Own(e) => (&e.types, e.camera_name.clone(), e.outcome.as_str()),
                 Line::Console(e) => (&e.types, self.camera_name(&e.camera_id), "From the console"),
@@ -541,14 +525,12 @@ impl App {
             };
             let first = last_day.as_ref() != Some(&day);
             last_day = Some(day.clone());
-            let img = match line {
-                Line::Own(e) => e.thumbnail.as_ref().and_then(|p| self.history_picture(p)),
-                Line::Console(e) => self.past.picture(&e.id).cloned(),
+            let pic = match line {
+                Line::Own(e) => e.thumbnail.clone().map(Pic::File),
+                Line::Console(e) => Some(Pic::Event(e.id.clone())),
             };
-            ids.push(match line {
-                Line::Own(_) => None,
-                Line::Console(e) => Some(e.id.clone()),
-            });
+            let img = pic.as_ref().and_then(|p| self.past.picture(p)).cloned();
+            ids.push(pic);
             rows.push(HistoryRow {
                 time: s(&time),
                 day: s(&day),
@@ -564,7 +546,7 @@ impl App {
         }
         w.set_recordings(self.can_play_recordings());
         w.set_total(lines.len() as i32);
-        *self.row_ids.borrow_mut() = ids;
+        *self.row_pics.borrow_mut() = ids;
         let (text, button) = self.past_footer();
         w.set_footer(s(&text));
         w.set_footer_button(s(button));
@@ -573,13 +555,6 @@ impl App {
             Some(m) => update_rows(m, rows),
             None => w.set_rows(ModelRc::new(VecModel::from(rows))),
         }
-        // once the list has its new height: which lines need their picture
-        let w = w.as_weak();
-        slint::Timer::single_shot(std::time::Duration::from_millis(150), move || {
-            if let Some(w) = w.upgrade() {
-                w.invoke_tell_scroll();
-            }
-        });
     }
 
     pub fn on_ui(&mut self, a: UiAct) {
@@ -847,7 +822,6 @@ impl App {
             UiAct::HistoryOpen(id, when) => self.open_entry(&id, when),
             UiAct::HistoryFilter => self.refresh_history(),
             UiAct::HistoryMore => self.more_past(),
-            UiAct::HistoryScrolled(a, b) => self.past_scrolled(a, b),
             UiAct::BrowseSnapshots => {
                 if let Some(p) = sys::folder_dialog("Save snapshots to") {
                     self.settings.snapshot_dir = p.display().to_string();

@@ -36,6 +36,7 @@ struct Inner {
     index_seen: bool,
     walked: bool,
     video_end: Option<u64>,
+    pieces: bool,
 }
 
 impl Inner {
@@ -70,7 +71,11 @@ impl Inner {
                         self.video_end = self.walk.checked_add(size);
                     }
                 }
-                b"moof" => self.walked = true, // in pieces, each with its own index
+                b"moof" => {
+                    // in pieces, each with its own index
+                    self.walked = true;
+                    self.pieces = true;
+                }
                 _ => {}
             }
             match self.walk.checked_add(size).filter(|_| size >= 8) {
@@ -133,6 +138,18 @@ impl ClipData {
     pub fn progress(&self) -> Progress {
         let i = self.inner.lock().unwrap();
         Progress { len: i.len, total: i.total, done: i.done }
+    }
+
+    /// How the file is laid out, for the log: it can only play while it loads when its index is
+    /// not at the end.
+    pub fn layout(&self) -> &'static str {
+        let i = self.inner.lock().unwrap();
+        match (i.walked, i.pieces, i.index_seen) {
+            (_, true, _) => "in pieces",
+            (true, _, true) => "index first",
+            (true, _, false) => "index last",
+            _ => "not known",
+        }
     }
 
     pub fn total(&self) -> Option<u64> {

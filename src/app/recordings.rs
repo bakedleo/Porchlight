@@ -8,7 +8,7 @@ use anyhow::{anyhow, bail, Result};
 use futures_util::StreamExt;
 use porchlight::core::clip::{looks_like_mp4, ClipData};
 use std::sync::{Arc, Weak};
-use crate::app::past::PastPage;
+use crate::app::past::{small_pixels, PastPage, Pic};
 use porchlight::core::{past, protect, rules::Rule};
 use std::time::Duration;
 
@@ -116,7 +116,7 @@ impl Recordings {
     }
 
     /// The console's picture of a detection, made small. There may be none.
-    pub fn picture(&self, client: &Client, run: u64, id: String, width: u32) {
+    pub fn picture(&self, client: &Client, id: String) {
         let (me, id2) = (self.clone(), id.clone());
         client.with_session(
             move |main| async move {
@@ -129,9 +129,9 @@ impl Recordings {
                     bail!("HTTP {}", r.status());
                 }
                 let bytes = r.bytes().await?;
-                porchlight::core::thumbs::shrink(&bytes, width).ok_or_else(|| anyhow!("not a picture"))
+                small_pixels(&bytes).ok_or_else(|| anyhow!("not a picture"))
             },
-            move |r| post(Cmd::PastPicture { run, id, jpeg: r.ok() }),
+            move |r| post(Cmd::PastPicture { pic: Pic::Event(id), pixels: r.ok() }),
         );
     }
 
@@ -177,12 +177,15 @@ impl Recordings {
             401 | 403 => bail!("the console account may not play recordings"),
             s => bail!("the console gave no recording (HTTP {s})"),
         }
+        let r_len = r.content_length();
         if let Some(d) = data.upgrade() {
-            d.set_total(r.content_length());
+            d.set_total(r_len);
         }
         let mut body = r.bytes_stream();
         let mut start: Option<Vec<u8>> = Some(vec![]);
         let mut n = 0u64;
+        let (mut first, mut layout) = (0.0, "");
+        let sized = r_len.is_some();
         loop {
             let chunk = tokio::time::timeout(Duration::from_secs(30), body.next()).await.map_err(|_| anyhow!("the console stopped sending the recording"))?;
             let Some(chunk) = chunk else { break };
@@ -199,15 +202,17 @@ impl Recordings {
                 }
                 d.push(s);
                 start = None;
+                first = started.elapsed().as_secs_f32();
                 post(Cmd::ClipReady { view });
             } else if !d.push(&chunk) {
                 bail!("the recording is too long");
             }
+            layout = d.layout();
         }
         if start.is_some() {
             bail!("there is no recording of that time");
         }
-        log::info!("recording: {} KB in {:.1} s", n / 1024, started.elapsed().as_secs_f32());
+        log::info!("recording: {} KB in {:.1} s for {} s of video; began after {first:.1} s, {layout}, length {}", n / 1024, started.elapsed().as_secs_f32(), (to - from) / 1000, if sized { "known" } else { "not known" });
         Ok(())
     }
 }
