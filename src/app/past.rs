@@ -13,6 +13,8 @@ use std::path::PathBuf;
 
 /// Opening the history again asks the console again after this long.
 const FRESH_MS: u64 = 60_000;
+/// So many come back with "Show them"; "Load older" brings the rest.
+const SHOWN_AGAIN: usize = 100;
 /// How far back to ask: longer than any console keeps recordings.
 const REACH_MS: i64 = 400 * 86_400_000;
 const PICTURES_AT_ONCE: usize = 4;
@@ -228,6 +230,8 @@ impl App {
         if self.past.error.is_none() && self.cleared_reached() {
             let c = std::mem::take(&mut self.settings.history_cleared_ms);
             self.save();
+            // not all that was loaded before, which can be a lot
+            self.past.store.keep_newest(SHOWN_AGAIN);
             self.save_past();
             if self.past.store.items.iter().any(|e| e.start_ms <= c) {
                 self.refresh_history();

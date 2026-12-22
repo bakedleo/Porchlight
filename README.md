@@ -87,7 +87,8 @@ from, and it talks only to your console.
   also lists what the console detected while Porchlight was not running, for the cameras and
   alert types in your rules (an *ignore* rule leaves its detections out; schedules of other
   rules do not matter). *Load older* goes further back. *Clear* hides the ones before it, and
-  *Show them* under the list brings them back; nothing is deleted on the console.
+  *Show them* under the list brings the newest 100 back, and *Load older* the rest; nothing is
+  deleted on the console.
   - The list and small pictures are saved on the PC (`past.json` and `past` in
     `%LocalAppData%\Porchlight`), so the history opens with them and only asks for what is new.
     They are still there when the console does not answer. The videos are not saved.

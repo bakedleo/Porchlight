@@ -157,6 +157,15 @@ impl Store {
         }
     }
 
+    /// Lets go of all but the newest `n`; the others can be asked for again.
+    pub fn keep_newest(&mut self, n: usize) {
+        if self.items.len() > n {
+            self.items.truncate(n);
+            self.oldest = self.items.last().map(|e| e.start_ms);
+            self.more = true;
+        }
+    }
+
     /// As it goes to the file: without what the user cleared.
     pub fn to_json(&self, cleared: i64) -> String {
         let mut s = self.clone();
@@ -260,6 +269,16 @@ mod tests {
         // away for so long that not all of the time since could be had
         s.add_new(Some(1185 * M), 9000 * M, vec![pe("z", 8000 * M, None)], Some(7000 * M), false);
         assert_eq!((ids(&s).as_str(), s.more, s.oldest), ("z", true, Some(7000 * M)));
+    }
+
+    #[test]
+    fn store_keeps_the_newest() {
+        let mut s = Store::default();
+        s.add_new(None, 500, vec![pe("c", 300, None), pe("b", 200, None), pe("a", 100, None)], Some(90), true);
+        s.keep_newest(3);
+        assert_eq!((ids(&s).as_str(), s.oldest, s.more), ("c b a", Some(90), false));
+        s.keep_newest(2);
+        assert_eq!((ids(&s).as_str(), s.oldest, s.more), ("c b", Some(200), true));
     }
 
     #[test]
