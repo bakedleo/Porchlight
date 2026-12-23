@@ -37,8 +37,10 @@ pub struct Connection {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Windows {
-    /// Monitor device name (\\.\DISPLAY2); empty = primary.
+    /// Monitor device name (\\.\DISPLAY2); empty = primary. Windows gives these out anew at times,
+    /// so `monitor_id` decides when there is one (see core::monitor).
     pub monitor: String,
+    pub monitor_id: String,
     pub corner: Corner,
     /// Width of a landscape camera window, in 96-dpi pixels (doorbells open narrower).
     pub default_width: i32,
@@ -49,7 +51,7 @@ pub struct Windows {
 
 impl Default for Windows {
     fn default() -> Self {
-        Windows { monitor: String::new(), corner: Corner::BottomRight, default_width: 480, gap: 12, chime: false }
+        Windows { monitor: String::new(), monitor_id: String::new(), corner: Corner::BottomRight, default_width: 480, gap: 12, chime: false }
     }
 }
 

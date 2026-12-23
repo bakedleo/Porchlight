@@ -254,6 +254,13 @@ impl App {
         bring_to_front(w.window());
     }
 
+    /// The list of monitors, after they changed.
+    pub fn fill_monitors(&mut self) {
+        if let Some(w) = &self.settings_win {
+            self.monitor_rows = show_monitors(w, &self.settings.windows);
+        }
+    }
+
     fn fill_settings(&mut self) {
         self.quiet_times = parse_schedule(&self.settings.quiet.schedule).ok().filter(|t| !t.is_empty()).unwrap_or_else(|| vec![NIGHT]);
         let Some(w) = &self.settings_win else { return };
@@ -268,17 +275,6 @@ impl App {
         w.set_password(s(""));
         w.set_password_saved(!c.password_enc.is_empty());
         // camera windows
-        let mons = sys::monitors();
-        let mut names = vec!["Primary monitor".to_string()];
-        let mut idx = 0;
-        for (i, m) in mons.iter().enumerate() {
-            names.push(format!("{} - {}x{}{}", i + 1, m.full.w, m.full.h, if m.primary { " (primary)" } else { "" }));
-            if m.device == st.windows.monitor {
-                idx = i as i32 + 1;
-            }
-        }
-        w.set_monitors(strings(names));
-        w.set_monitor_index(idx);
         w.set_corner_index(Corner::ALL.iter().position(|c| *c == st.windows.corner).unwrap_or(3) as i32);
         w.set_popup_width(st.windows.default_width);
         w.set_popup_chime(st.windows.chime);
@@ -297,6 +293,7 @@ impl App {
             UpdateMode::Notify => 1,
             UpdateMode::Off => 2,
         });
+        self.monitor_rows = show_monitors(w, &st.windows);
         w.set_update_channel(if st.updates.channel == UpdateChannel::PreRelease { 1 } else { 0 });
         w.set_version(s(porchlight::VERSION));
         w.set_autostart(sys::autostart_enabled());
@@ -887,10 +884,11 @@ impl App {
             }
             UiAct::SavePopups => {
                 let Some(w) = &self.settings_win else { return };
-                let i = w.get_monitor_index();
-                let mons = sys::monitors();
                 let before = self.settings.windows.clone();
-                self.settings.windows.monitor = if i <= 0 { String::new() } else { mons.get(i as usize - 1).map(|m| m.device.clone()).unwrap_or_default() };
+                if let Some((device, id)) = usize::try_from(w.get_monitor_index()).ok().and_then(|i| self.monitor_rows.get(i)) {
+                    self.settings.windows.monitor = device.clone();
+                    self.settings.windows.monitor_id = id.clone();
+                }
                 self.settings.windows.corner = Corner::ALL.get(w.get_corner_index().max(0) as usize).copied().unwrap_or_default();
                 self.settings.windows.default_width = w.get_popup_width().clamp(240, 1600);
                 self.settings.windows.chime = w.get_popup_chime();
@@ -1260,6 +1258,31 @@ fn bring_to_front(w: &slint::Window) {
             let _ = SetForegroundWindow(h);
         }
     }
+}
+
+/// Fills the list of monitors and selects the chosen one. What each row stands for. A chosen
+/// monitor that is off or unplugged has a row too: it stays chosen until the user picks another.
+fn show_monitors(w: &SettingsWindow, st: &porchlight::core::settings::Windows) -> Vec<(String, String)> {
+    let mons = sys::monitors();
+    let ids = sys::monitor_ids(&mons);
+    let mut names = vec!["Primary monitor".to_string()];
+    let mut rows = vec![(String::new(), String::new())];
+    for (i, (m, id)) in mons.iter().zip(&ids).enumerate() {
+        names.push(format!("{} - {}x{}{}", i + 1, m.full.w, m.full.h, if m.primary { " (primary)" } else { "" }));
+        rows.push((id.device.clone(), id.id.clone()));
+    }
+    let mut at = 0;
+    if !st.monitor.is_empty() || !st.monitor_id.is_empty() {
+        at = porchlight::core::monitor::find(&ids, &st.monitor, &st.monitor_id).map(|i| i + 1).unwrap_or(rows.len());
+        if at == rows.len() {
+            names.push("Your monitor (not connected)".into());
+            rows.push(Default::default());
+        }
+        rows[at] = (st.monitor.clone(), st.monitor_id.clone());
+    }
+    w.set_monitors(strings(names));
+    w.set_monitor_index(at as i32);
+    rows
 }
 
 /// A new time in a schedule starts as this: every day, 23:00 to 07:00.

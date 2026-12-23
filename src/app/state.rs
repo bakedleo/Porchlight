@@ -135,6 +135,10 @@ pub struct App {
     pub demo: Option<crate::app::demo::Demo>,
     pub mic_devices: Vec<audio::Device>,
     pub speaker_devices: Vec<audio::Device>,
+    /// The monitors changed; look at them then.
+    displays_at: Option<u64>,
+    /// The rows of the monitor list in Settings: device name and id.
+    pub monitor_rows: Vec<(String, String)>,
     /// Settings changed and are written then (typing and sliders change them many times a second).
     save_at: Option<u64>,
     fly_thumbs: HashMap<String, (std::rc::Rc<flyout::Thumb>, u64)>,
@@ -220,6 +224,8 @@ impl App {
             demo: None,
             mic_devices: vec![],
             speaker_devices: vec![],
+            displays_at: Some(0),
+            monitor_rows: vec![],
             save_at: None,
             fly_thumbs: HashMap::new(),
             styled: std::cell::Cell::new(true),
@@ -367,6 +373,8 @@ impl App {
                 log::info!("resumed from sleep: reconnecting");
                 self.client.reconfigure(conn_config(&self.settings));
             }
+            // (they often come back one by one: wait until it is quiet)
+            Cmd::DisplaysChanged => self.displays_at = Some(mono_ms() + 1500),
             Cmd::FillHistory(n) => self.fill_history(n),
             Cmd::Thumbnail { camera, when_ms, path } => {
                 if self.history.set_thumbnail(&camera, when_ms, &path) {
@@ -727,7 +735,8 @@ impl App {
 
     /// The monitor the windows stack on, and its scale.
     fn stack_monitor(&self) -> (Rect, f32) {
-        let mon = sys::monitor_for(&self.settings.windows.monitor);
+        let w = &self.settings.windows;
+        let mon = sys::chosen_monitor(&w.monitor, &w.monitor_id).unwrap_or_else(|| sys::monitor_for(""));
         (mon.work, sys::scale_at(mon.work))
     }
 
@@ -777,6 +786,30 @@ impl App {
         let reach = (48.0 * scale) as i32;
         STACK.with(|s| *s.borrow_mut() = Some(StackInfo { work, corner, gap, reach, members, sizes: all }));
         self.sync_win_rects();
+    }
+
+    /// The monitors are what they are now: the stack goes to (or back to) the chosen one.
+    fn displays_changed(&mut self) {
+        self.displays_at = None;
+        let mons = sys::monitors();
+        let w = &self.settings.windows;
+        let found = sys::chosen_monitor(&w.monitor, &w.monitor_id);
+        log::info!("{} monitors; the chosen one is {}", mons.len(), if found.is_some() { "connected" } else if w.monitor.is_empty() { "the primary" } else { "not connected" });
+        self.learn_monitor_id();
+        self.restack_all();
+        self.fill_monitors();
+    }
+
+    /// Settings from before 1.6 have only the monitor's short name: adds its lasting id.
+    fn learn_monitor_id(&mut self) {
+        let w = &mut self.settings.windows;
+        if w.monitor.is_empty() || !w.monitor_id.is_empty() {
+            return;
+        }
+        // (not of the primary one: a short name that now means that one was probably given out anew)
+        let Some(m) = sys::monitor_ids(&sys::monitors()).into_iter().find(|m| m.device == w.monitor && !m.primary && !m.id.is_empty()) else { return };
+        w.monitor_id = m.id;
+        self.save();
     }
 
     /// After the corner, monitor or width changed in Settings.
@@ -2358,6 +2391,9 @@ impl App {
             self.set_snooze(None);
         } else if !cams.is_empty() {
             self.save();
+        }
+        if self.displays_at.map(|t| now >= t).unwrap_or(false) {
+            self.displays_changed();
         }
         if self.save_at.map(|t| now >= t).unwrap_or(false) {
             self.save();

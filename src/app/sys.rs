@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
 use windows::Win32::Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPT_INTEGER_BLOB};
+use porchlight::core::monitor::MonitorId;
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -205,6 +206,31 @@ pub fn monitors() -> Vec<Monitor> {
         let _ = EnumDisplayMonitors(None, None, Some(cb), LPARAM(&mut out as *mut _ as isize));
     }
     out
+}
+
+/// The names and lasting ids of `all`, in the same order.
+pub fn monitor_ids(all: &[Monitor]) -> Vec<MonitorId> {
+    use windows::Win32::Graphics::Gdi::{EnumDisplayDevicesW, DISPLAY_DEVICEW};
+    const INTERFACE_NAME: u32 = 1; // EDD_GET_DEVICE_INTERFACE_NAME
+    all.iter()
+        .map(|m| {
+            let name = wide(&m.device);
+            let mut d = DISPLAY_DEVICEW { cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+            let ok = unsafe { EnumDisplayDevicesW(PCWSTR(name.as_ptr()), 0, &mut d, INTERFACE_NAME) }.as_bool();
+            let len = d.DeviceID.iter().position(|&c| c == 0).unwrap_or(d.DeviceID.len());
+            MonitorId { device: m.device.clone(), id: if ok { String::from_utf16_lossy(&d.DeviceID[..len]) } else { String::new() }, primary: m.primary }
+        })
+        .collect()
+}
+
+/// The monitor chosen in Settings, while it is connected.
+pub fn chosen_monitor(device: &str, id: &str) -> Option<Monitor> {
+    if device.is_empty() && id.is_empty() {
+        return None;
+    }
+    let all = monitors();
+    let i = porchlight::core::monitor::find(&monitor_ids(&all), device, id)?;
+    all.get(i).cloned()
 }
 
 /// The monitor named `device`, else the primary one.

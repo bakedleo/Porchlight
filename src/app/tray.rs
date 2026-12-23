@@ -373,6 +373,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             push(Cmd::ThemeChanged);
             DefWindowProcW(hwnd, msg, wp, lp)
         }
+        WM_DISPLAYCHANGE => {
+            push(Cmd::DisplaysChanged);
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
         WM_POWERBROADCAST => {
             if wp.0 as u32 == PBT_APMRESUMEAUTOMATIC {
                 push(Cmd::Resumed);

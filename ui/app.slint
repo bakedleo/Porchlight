@@ -813,7 +813,7 @@ export component SettingsWindow inherits Window {
                     SettingCard {
                         icon: "\u{E7F4}";
                         title: "Open windows on";
-                        description: "The monitor the windows stack on";
+                        description: "While it is off or unplugged, they open on the primary monitor";
                         control-width: 280px; fill: true;
                         ComboBox { model: root.monitors; current-index <=> root.monitor-index; selected => { root.save-popups(); } }
                     }

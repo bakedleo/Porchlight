@@ -35,6 +35,8 @@ pub enum Cmd {
     MenuClosed,
     Hotkey(i32),
     Resumed,
+    /// Monitors came, went or changed.
+    DisplaysChanged,
     Client(ToUi),
     /// Snapshot saved for the history entry of this camera (path).
     Thumbnail { camera: String, when_ms: i64, path: String },

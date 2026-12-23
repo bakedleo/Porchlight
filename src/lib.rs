@@ -11,6 +11,7 @@ pub mod core {
     pub mod misc;
     pub mod model;
     pub mod panel;
+    pub mod monitor;
     pub mod placement;
     pub mod protect;
     pub mod rules;

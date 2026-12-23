@@ -40,6 +40,8 @@ from, and it talks only to your console.
 - **Where windows open**: pick a monitor and a corner (*Settings → Camera windows*). Windows
   stack away from the corner, upward from a bottom corner and downward from a top one, and a
   full column starts the next one toward the middle. They all open at the width you set.
+  - While the chosen monitor is off or unplugged, windows open on the primary one. They go back
+    when it returns, and your choice stays.
   - Drag a window anywhere to take it out of the stack: it stays where you put it, and the
     others slide over to close the gap. Closing a window closes its gap too.
   - To put it back, use the *Back to stack* button (or right-click > *Back to stack*), or drag
