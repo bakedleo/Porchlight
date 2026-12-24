@@ -282,6 +282,8 @@ export component SettingsWindow inherits Window {
     in-out property <int> page: 0;
     public function set-scheme(dark: bool) { Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light; }
 
+    callback drag-window();
+
     // connection
     in-out property <string> address1;
     in-out property <string> address2;
@@ -418,7 +420,16 @@ export component SettingsWindow inherits Window {
 
     // a click on empty space takes the focus (and the caret) out of a text box
     blur := FocusScope { x: 0; y: 0; width: 1px; height: 1px; }
-    TouchArea { x: 0; y: 0; width: root.width; height: root.height; clicked => { blur.focus(); } }
+    // and the empty space along the top moves the window, as its title bar does
+    TouchArea {
+        x: 0; y: 0; width: root.width; height: root.height;
+        clicked => { blur.focus(); }
+        moved => {
+            if (self.pressed-y < 76px && (abs(self.mouse-x - self.pressed-x) > 3px || abs(self.mouse-y - self.pressed-y) > 3px)) {
+                root.drag-window();
+            }
+        }
+    }
 
     // placed (x, y set) so the nav can follow the window width without a binding loop
     HorizontalLayout {

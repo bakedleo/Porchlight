@@ -1192,7 +1192,34 @@ fn hwnd_of(w: &slint::Window) -> Option<HWND> {
     }
 }
 
+/// Hands a mouse drag that began inside the window over to Windows, as if it had begun on the
+/// title bar. The posted button-up comes first: Windows keeps the real one to itself while it
+/// moves the window, and Slint would think the button is still down.
+fn drag_by_title_bar(w: &slint::Window) {
+    use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let Some(hwnd) = hwnd_of(w) else { return };
+    let at = |p: POINT| LPARAM((((p.y as u16 as u32) << 16) | p.x as u16 as u32) as isize);
+    unsafe {
+        let mut p = POINT::default();
+        if GetCursorPos(&mut p).is_err() {
+            return;
+        }
+        let mut inside = p;
+        let _ = ScreenToClient(hwnd, &mut inside);
+        let _ = PostMessageW(hwnd, WM_LBUTTONUP, WPARAM(0), at(inside));
+        let _ = PostMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), at(p));
+    }
+}
+
 fn wire_settings(w: &SettingsWindow) {
+    let me = w.as_weak();
+    w.on_drag_window(move || {
+        if let Some(w) = me.upgrade() {
+            drag_by_title_bar(w.window());
+        }
+    });
     w.on_save_connection(|| q(UiAct::SaveConnection));
     w.on_forget_pins(|| q(UiAct::ForgetPins));
     w.on_select_rule(|i| q(UiAct::SelectRule(i)));
