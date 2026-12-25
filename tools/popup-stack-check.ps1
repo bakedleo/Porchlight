@@ -84,10 +84,12 @@ public static class T {
 $script:results = @(); $script:porch = $null; $script:peerp = $null; $script:fails = @()
 $homeDir = Join-Path ([IO.Path]::GetTempPath()) "porchlight-stack-check"
 
+# (up to 1.7.0-m1 there were hotkeys by default: a test takes none from the PC)
+$noKeys = @{ dismiss = ""; snooze = ""; answer = "" }
 function Start-Porch([string]$exe = $Exe, [string]$demo = "quiet", $windows = @{}) {
     if (Test-Path $homeDir) { Remove-Item -Recurse -Force $homeDir }
     New-Item -ItemType Directory -Force "$homeDir\config" | Out-Null
-    $json = @{ version = 3; windows = $windows } | ConvertTo-Json -Depth 5
+    $json = @{ version = 3; hotkeys = $noKeys; windows = $windows } | ConvertTo-Json -Depth 5
     Set-Content "$homeDir\config\settings-demo.json" $json
     $i = [Diagnostics.ProcessStartInfo]::new($exe); $i.UseShellExecute = $false; $i.RedirectStandardInput = $true
     $i.WorkingDirectory = Split-Path $exe
@@ -275,6 +277,19 @@ Scenario "clicks, double-clicks, a zoomed picture" {
     [void](Peer "close $($x.N)"); Start-Sleep -Milliseconds 600; Expect ((Win $a).Rect -eq $w.Rect) "it moved while its picture was held"
     Release; [void](Settled "picture let go" 1.5 0 2)
 }
+Scenario "the window's own buttons" {
+    Start-Porch -windows @{ corner = "topLeft" }; Start-Peer; [void](Peer "corner 1")
+    $a = Open-Cam 0; $b = Open-Peer; [void](Settled "opened" 2 0 2); $w = Win $a
+    $dpi = 0; [void][T]::Mon([ref]$dpi); $in = { param($n) [int]($n * $dpi / 96) }
+    function Click-At([int]$x, [int]$y) { [void][T]::SetCursorPos($x - 9, $y); Start-Sleep -Milliseconds 400; Press $a $x $y; Release }
+    # full screen is the second from the right at the bottom, close is at the top right
+    Click-At ($w.X + $w.W - (& $in 67)) ($w.Y + $w.Ht - (& $in 27))
+    Expect ([bool](Wait-For { (Win $a).W -ge 1920 } 2)) "no full screen"; Start-Sleep -Milliseconds 700; $f = Win $a
+    Click-At ($f.X + $f.W - (& $in 67)) ($f.Y + $f.Ht - (& $in 27))
+    Expect ([bool](Wait-For { (Win $a).W -lt 1920 } 2)) "still full screen"; [void](Settled "back" 2 0 2); Order-Is "back" $a, $b.H
+    Start-Sleep -Milliseconds 700; Click-At ($w.X + $w.W - (& $in 27)) ($w.Y + (& $in 27))
+    [void](Settled "closed" 2 0 1); Expect ($null -eq (Win $a)) "it is still open"
+}
 Scenario "drop between the other app's windows" {
     Start-Porch -windows @{ corner = "topLeft" }; Start-Peer; [void](Peer "corner 1")
     $b = Open-Peer; $c = Open-Peer; $a = Open-Cam 0; [void](Settled "opened" 2 0 3)
@@ -394,7 +409,7 @@ if ($Old) {
             $env:PORCHLIGHT_HOME = $homeDir; $env:PORCHLIGHT_DEMO = "quiet"
             if (Test-Path $homeDir) { Remove-Item -Recurse -Force $homeDir }
             New-Item -ItemType Directory -Force "$homeDir\config" | Out-Null
-            $json = @{ version = 3; windows = @{ corner = "topRight"; gap = 7; defaultWidth = 500 } } | ConvertTo-Json -Depth 5
+            $json = @{ version = 3; hotkeys = $noKeys; windows = @{ corner = "topRight"; gap = 7; defaultWidth = 500 } } | ConvertTo-Json -Depth 5
             Set-Content "$homeDir\config\settings-demo.json" $json
             $script:porch = Start-Process $e -PassThru -WorkingDirectory (Split-Path $e) -ArgumentList "--demo", "--script", "2000:menu=3000,2600:menu=3001,3200:menu=3002,3800:menu=3003,4400:menu=3004,36000:menu=3001"
             $env:PORCHLIGHT_HOME = $null; $env:PORCHLIGHT_DEMO = $null
