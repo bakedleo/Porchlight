@@ -98,8 +98,8 @@ impl Default for Doorbell {
 }
 
 /// Global hotkeys, as text ("Ctrl+Alt+D"); empty = not set, which is the default. Up to 1.7.0-m1
-/// the defaults were Ctrl+Alt+D, S and A, and every save wrote them out: in an older file they
-/// look the same as a choice of the user's, so they stay.
+/// the defaults were Ctrl+Alt+D, S and A, and every save wrote them out; `from_json` clears those
+/// once in an older file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Hotkeys {
@@ -220,8 +220,9 @@ impl Default for Settings {
 }
 
 /// Format of settings.json: 2 since 1.1.1 (ring time default 10 s), 3 since
-/// 1.2.0-m2 (colour scheme no longer follows the icon by default).
-pub const SETTINGS_VERSION: u32 = 3;
+/// 1.2.0-m2 (colour scheme no longer follows the icon by default), 4 since 1.7.0 (no hotkeys by
+/// default).
+pub const SETTINGS_VERSION: u32 = 4;
 
 impl Settings {
     pub fn from_json(s: &str) -> anyhow::Result<Settings> {
@@ -240,6 +241,15 @@ impl Settings {
             let a = &mut s.appearance;
             if a.match_icon && a.scheme == DEFAULT_SCHEME {
                 a.match_icon = false;
+            }
+        }
+        if s.version < 4 {
+            // 1.7.0: no hotkeys by default; those still on their old default go, any other choice stays
+            let h = &mut s.hotkeys;
+            for (key, old) in [(&mut h.dismiss, "Ctrl+Alt+D"), (&mut h.snooze, "Ctrl+Alt+S"), (&mut h.answer, "Ctrl+Alt+A")] {
+                if key == old {
+                    key.clear();
+                }
             }
         }
         s.version = SETTINGS_VERSION;
@@ -319,10 +329,36 @@ mod tests {
             assert_eq!(own.hotkeys.assigned(), [(0, "Ctrl+Shift+F5"), (2, "F9")]);
             assert_eq!(Settings::from_json(&own.to_json()).unwrap().hotkeys, own.hotkeys);
             assert_eq!(Settings::default().import_json(&own.export_json()).unwrap().hotkeys, own.hotkeys);
-            // the old defaults could be a choice: they stay too
-            let old = load(r#"{"dismiss":"Ctrl+Alt+D","snooze":"Ctrl+Alt+S","answer":"Ctrl+Alt+A"}"#);
-            assert_eq!(old.hotkeys.assigned(), [(0, "Ctrl+Alt+D"), (1, "Ctrl+Alt+S"), (2, "Ctrl+Alt+A")]);
         }
+    }
+
+    #[test]
+    fn old_default_hotkeys_go_once() {
+        let file = |v: u32, h: &str| format!(r#"{{"version":{v},"hotkeys":{h}}}"#);
+        let defaults = r#"{"dismiss":"Ctrl+Alt+D","snooze":"Ctrl+Alt+S","answer":"Ctrl+Alt+A"}"#;
+        let all = [(0, "Ctrl+Alt+D"), (1, "Ctrl+Alt+S"), (2, "Ctrl+Alt+A")];
+        for v in 1..=3 {
+            let s = Settings::from_json(&file(v, defaults)).unwrap();
+            assert!(s.hotkeys.assigned().is_empty());
+            assert_eq!(s.version, SETTINGS_VERSION);
+            // each by itself: one of the user's own stays beside them
+            let mixed = Settings::from_json(&file(v, r#"{"dismiss":"Ctrl+Alt+D","snooze":"F9","answer":"Ctrl+Alt+A"}"#)).unwrap();
+            assert_eq!(mixed.hotkeys.assigned(), [(1, "F9")]);
+            // an old default on another action was set by the user
+            let moved = Settings::from_json(&file(v, r#"{"dismiss":"Ctrl+Alt+S","snooze":"Ctrl+Alt+A","answer":"Ctrl+Alt+D"}"#)).unwrap();
+            assert_eq!(moved.hotkeys.assigned(), [(0, "Ctrl+Alt+S"), (1, "Ctrl+Alt+A"), (2, "Ctrl+Alt+D")]);
+            // the same for an older export
+            let here = Settings::default();
+            assert!(here.import_json(&file(v, defaults)).unwrap().hotkeys.assigned().is_empty());
+            assert_eq!(here.import_json(&file(v, r#"{"snooze":"F9"}"#)).unwrap().hotkeys.assigned(), [(1, "F9")]);
+        }
+        // set again after the update: a choice, stays through saves and a new export
+        let mut s = Settings::from_json(&file(3, defaults)).unwrap();
+        s.hotkeys = Hotkeys { dismiss: "Ctrl+Alt+D".into(), snooze: "Ctrl+Alt+S".into(), answer: "Ctrl+Alt+A".into() };
+        let again = Settings::from_json(&s.to_json()).unwrap();
+        assert_eq!(again.hotkeys.assigned(), all);
+        assert_eq!(Settings::from_json(&again.to_json()).unwrap(), s);
+        assert_eq!(Settings::default().import_json(&s.export_json()).unwrap().hotkeys.assigned(), all);
     }
 
     #[test]
