@@ -26,8 +26,36 @@ if (-not $DryRun) {
 
 cargo test --lib --quiet
 if ($LASTEXITCODE) { throw "tests failed" }
-cargo build --release
+# Rust keeps source file names in the program, for panic messages. Left alone, they show this PC's
+# user name and folders; these flags shorten them.
+$cargoHome = $env:CARGO_HOME ? $env:CARGO_HOME : (Join-Path $HOME ".cargo")
+$rustupHome = $env:RUSTUP_HOME ? $env:RUSTUP_HOME : (Join-Path $HOME ".rustup")
+$oldFlags = $env:CARGO_ENCODED_RUSTFLAGS
+# when several match, rustc takes the last one, so the widest folder comes first
+$env:CARGO_ENCODED_RUSTFLAGS = @(
+    "--remap-path-prefix=$HOME=home"
+    "--remap-path-prefix=$rustupHome=rustup"
+    "--remap-path-prefix=$cargoHome=cargo"
+    "--remap-path-prefix=$repo=porchlight"
+) -join [char]0x1f
+try { cargo build --release } finally { $env:CARGO_ENCODED_RUSTFLAGS = $oldFlags }
 if ($LASTEXITCODE) { throw "build failed" }
+
+# Stops the release when a file holds this PC's user folder or build folder, in ASCII or UTF-16
+function Assert-NoLocalPaths([string[]]$files) {
+    $paths = (Split-Path $HOME -NoQualifier), (Split-Path $repo -NoQualifier)
+    $needles = foreach ($p in $paths) { $p; $p.Replace("\", "/"); $p.Replace("\", "\\") }
+    foreach ($file in $files) {
+        $text = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($file))
+        foreach ($n in $needles) {
+            $wide = [Text.Encoding]::Latin1.GetString([Text.Encoding]::Unicode.GetBytes($n))
+            if ($text.Contains($n, "OrdinalIgnoreCase") -or $text.Contains($wide, "OrdinalIgnoreCase")) {
+                throw "$(Split-Path $file -Leaf) contains a local path: $n"
+            }
+        }
+    }
+    Write-Host "no local paths in: $(($files | Split-Path -Leaf) -join ', ')"
+}
 
 $dist = Join-Path $repo "dist"
 $stage = Join-Path $dist "stage"
@@ -49,6 +77,9 @@ if ($LASTEXITCODE) { throw "uninstaller build failed" }
 Start-Process (Join-Path $un "uninstaller-build.exe") -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$un\app`"" -Wait
 Copy-Item (Join-Path $un "app\unins000.exe") (Join-Path $stage "uninstaller.bin")
 
+# everything in the zip; the installer packs the same files
+Assert-NoLocalPaths (Get-ChildItem $stage -File).FullName
+
 $zipName = "porchlight-windows-x64.zip"
 $zip = Join-Path $dist $zipName
 Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -CompressionLevel Optimal
@@ -62,6 +93,7 @@ Write-Host "dist ready: $zipName  sha256 $hash"
 & $iscc /Qp "/DAppVer=$version" "/DFileVer=$numeric" "/DSrcDir=$stage" "/DOutDir=$dist" (Join-Path $repo "installer\porchlight.iss")
 if ($LASTEXITCODE) { throw "installer build failed" }
 $setup = Join-Path $dist "porchlight-setup-x64.exe"
+Assert-NoLocalPaths $setup
 & (Join-Path $PSScriptRoot "codesign.ps1") -Sign $setup
 $shash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
 Set-Content -Path "$setup.sha256" -Value "$shash  porchlight-setup-x64.exe" -NoNewline -Encoding ascii
