@@ -117,8 +117,9 @@ from, and it talks only to your console.
   Manager shows that one.) Start's *Recently added* entry may show
   an earlier icon, probably until you next sign in to Windows; an app cannot refresh it.
   Colors are neutral with your Windows accent color; you can pick the color scheme of any icon, or have the colors match the icon you pick.
-- **Hotkeys** you set by pressing them (Ctrl+Alt+D close alert windows, Ctrl+Alt+S snooze, Ctrl+Alt+A
-  answer), and an option to start with Windows.
+- **Hotkeys** that work from any app, to close alert windows, snooze alerts, and answer the
+  doorbell. None are set at first; choose yours in *Settings → Hotkeys* by pressing the keys.
+- An option to start with Windows.
 - **Secure by default**: the console certificate is pinned the first time Porchlight connects
   (trust on first use). The API key is stored encrypted for your Windows account (DPAPI).
 - **Signed auto-updates** from this repository's releases (details below). Settings shows

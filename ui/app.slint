@@ -247,7 +247,7 @@ component HotkeyBox inherits HorizontalLayout {
         border-width: hk-fs.has-focus ? 2px : 1px;
         border-color: hk-fs.has-focus ? Look.accent : Look.text-faint;
         accessible-role: button;
-        accessible-label: root.label + ": " + (root.keys == "" ? "off" : root.keys);
+        accessible-label: root.label + ": " + (root.keys == "" ? "not set" : root.keys);
         accessible-action-default => { hk-fs.focus(); }
         hk-fs := FocusScope {
             changed has-focus => { root.listening(self.has-focus); }
@@ -264,9 +264,9 @@ component HotkeyBox inherits HorizontalLayout {
             }
         }
         TouchArea { mouse-cursor: pointer; clicked => { hk-fs.focus(); } }
-        Text { x: 10px; width: parent.width - 20px; text: hk-fs.has-focus ? "Press the keys" : (root.keys == "" ? "Off" : root.keys); color: hk-fs.has-focus || root.keys == "" ? Look.text-dim : Look.text; overflow: elide; vertical-alignment: center; }
+        Text { x: 10px; width: parent.width - 20px; text: hk-fs.has-focus ? "Press the keys" : (root.keys == "" ? "Not set" : root.keys); color: hk-fs.has-focus || root.keys == "" ? Look.text-dim : Look.text; overflow: elide; vertical-alignment: center; }
     }
-    Button { text: "Off"; enabled: root.keys != ""; clicked => { root.off(); } }
+    Button { text: "Clear"; enabled: root.keys != ""; clicked => { root.off(); } }
 }
 
 export component SettingsWindow inherits Window {

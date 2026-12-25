@@ -275,17 +275,10 @@ impl App {
 
     pub fn apply_hotkeys(&mut self) {
         self.hotkeys_off = false;
-        let hk = &self.settings.hotkeys;
         let mut keys = vec![];
         let mut bad = vec![];
-        for (id, text, label) in [
-            (HK_DISMISS, &hk.dismiss, "Close alert windows"),
-            (HK_SNOOZE, &hk.snooze, "Snooze or resume"),
-            (HK_ANSWER, &hk.answer, "Answer or hang up"),
-        ] {
-            if text.trim().is_empty() {
-                continue;
-            }
+        for (i, text) in self.settings.hotkeys.assigned() {
+            let (id, label) = [(HK_DISMISS, "Close alert windows"), (HK_SNOOZE, "Snooze or resume"), (HK_ANSWER, "Answer or hang up")][i];
             match parse_hotkey(text) {
                 Some((m, vk)) => keys.push((id, m, vk, label)),
                 None => bad.push(format!("{label}: cannot read \"{text}\"")),
@@ -301,7 +294,13 @@ impl App {
                 });
             }
         }
-        self.hotkey_status = if bad.is_empty() { "Hotkeys are active.".into() } else { bad.join("\n") };
+        self.hotkey_status = if !bad.is_empty() {
+            bad.join("\n")
+        } else if keys.is_empty() {
+            "No hotkeys are set.".into()
+        } else {
+            "Hotkeys are active.".into()
+        };
     }
 
     // ---------------------------------------------------------------- command dispatch
