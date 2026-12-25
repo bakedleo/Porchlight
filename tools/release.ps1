@@ -33,10 +33,10 @@ $dist = Join-Path $repo "dist"
 $stage = Join-Path $dist "stage"
 if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
 New-Item -ItemType Directory -Force $stage | Out-Null
-Copy-Item target\release\porchlight.exe $stage
+Copy-Item target\release\porchlight.exe (Join-Path $stage "Porchlight.exe")  # the name Task Manager shows
 # Authenticode, before the hash and the minisign signature. The uninstaller stays unsigned on purpose: a signed
 # one needs an unins000.msg next to it, which installs updated from an older version would not have.
-& (Join-Path $PSScriptRoot "codesign.ps1") -Sign (Join-Path $stage "porchlight.exe")
+& (Join-Path $PSScriptRoot "codesign.ps1") -Sign (Join-Path $stage "Porchlight.exe")
 Copy-Item (Join-Path $MpvDir "libmpv-2.dll") $stage
 Copy-Item README.md, LICENSE $stage
 # The uninstaller program goes into the zip too, so that an in-app update can replace the installed one

@@ -34,7 +34,7 @@ DefaultGroupName=Porchlight
 OutputDir={#OutDir}
 OutputBaseFilename=porchlight-setup-x64
 SetupIconFile=..\assets\porchlight.ico
-UninstallDisplayIcon={app}\porchlight.exe
+UninstallDisplayIcon={app}\Porchlight.exe
 UninstallDisplayName=Porchlight
 Compression=lzma2/max
 SolidCompression=yes
@@ -51,24 +51,24 @@ Name: "startup"; Description: "Start Porchlight when Windows starts"; GroupDescr
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Options:"; Flags: unchecked
 
 [Files]
-Source: "{#SrcDir}\porchlight.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SrcDir}\Porchlight.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SrcDir}\libmpv-2.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SrcDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SrcDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{userprograms}\Porchlight"; Filename: "{app}\porchlight.exe"; Comment: "UniFi Protect alerts"
-Name: "{userdesktop}\Porchlight"; Filename: "{app}\porchlight.exe"; Tasks: desktopicon
+Name: "{userprograms}\Porchlight"; Filename: "{app}\Porchlight.exe"; Comment: "UniFi Protect alerts"
+Name: "{userdesktop}\Porchlight"; Filename: "{app}\Porchlight.exe"; Tasks: desktopicon
 
 [Registry]
 ; Same value the app writes from Settings > About > Start with Windows.
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Porchlight"; ValueData: """{app}\porchlight.exe"" --autostart"; Tasks: startup; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Porchlight"; ValueData: """{app}\Porchlight.exe"" --autostart"; Tasks: startup; Flags: uninsdeletevalue
 
 [Run]
-Filename: "{app}\porchlight.exe"; Description: "Start Porchlight now"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Porchlight.exe"; Description: "Start Porchlight now"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
-Filename: "{sys}\taskkill.exe"; Parameters: "/IM porchlight.exe /F"; Flags: runhidden; RunOnceId: "StopPorchlight"
+Filename: "{sys}\taskkill.exe"; Parameters: "/IM Porchlight.exe /F"; Flags: runhidden; RunOnceId: "StopPorchlight"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\*.old"

@@ -144,12 +144,12 @@ from, and it talks only to your console.
      Windows starts* option (on by default; the same setting as in Porchlight's *About* page).
    - You can uninstall it from *Settings → Apps*. The uninstaller asks whether to keep your
      settings.
-   - The installer and `porchlight.exe` are signed by *Zehner Software* with a self-signed
+   - The installer and `Porchlight.exe` are signed by *Zehner Software* with a self-signed
      certificate, which Windows does not know. SmartScreen may therefore warn: choose *More
      info → Run anyway*. Each download has a `.sha256` and a minisign `.minisig` next to it, so you
      can check it.
    - **Portable instead:** unzip `porchlight-windows-x64.zip` anywhere and run
-     `porchlight.exe`, with `libmpv-2.dll` next to it.
+     `Porchlight.exe`, with `libmpv-2.dll` next to it.
 4. **Connect.** Settings opens on the first start.
    - Enter the console's address (e.g. `192.168.1.1`, or a host name) and paste the API key.
    - Video goes straight to the console on port 7441. Porchlight first tries the address

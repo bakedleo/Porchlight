@@ -101,8 +101,8 @@ async fn check_inner(pre: bool, bad: &[String], download: bool) -> Result<Update
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir)?;
     extract(&zip, &dir)?;
-    if !dir.join("porchlight.exe").exists() {
-        bail!("the update has no porchlight.exe");
+    if !dir.join("Porchlight.exe").exists() {
+        bail!("the update has no Porchlight.exe");
     }
     std::fs::write(dir.join("verified"), &vs)?;
     log::info!("update {vs} staged in {}", dir.display());
@@ -217,7 +217,7 @@ pub fn install(version: &str, extra_args: &[String]) -> Result<bool> {
     let ev_name = wide(&format!("Local\\PorchlightUpdateOK-{pid}"));
     let ok = unsafe {
         let ev = CreateEventW(None, true, false, PCWSTR(ev_name.as_ptr()))?;
-        let mut cmd = std::process::Command::new(target.join("porchlight.exe"));
+        let mut cmd = std::process::Command::new(target.join("Porchlight.exe"));
         cmd.arg("--after-update").arg(pid.to_string());
         cmd.args(extra_args);
         let child = cmd.spawn();

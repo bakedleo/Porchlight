@@ -23,6 +23,7 @@ static APP_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 pub fn register() {
     let (Some(appdata), Some(local)) = (std::env::var_os("APPDATA"), std::env::var_os("LOCALAPPDATA")) else { return };
     let lnk = std::path::PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs\Porchlight.lnk");
+    // (the small p stays: this path is also the ID that Windows keeps the notification settings under)
     let installed = std::path::PathBuf::from(local).join(r"Programs\Porchlight\porchlight.exe");
     let exe = std::env::current_exe().unwrap_or_default();
     let same = exe.to_string_lossy().eq_ignore_ascii_case(&installed.to_string_lossy());
