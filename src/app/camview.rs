@@ -10,6 +10,7 @@ use crate::app::surface::{Surface, WM_MPV};
 use crate::app::sys::{mono_ms, wide};
 use crate::app::ui_queue::{push, Cmd};
 use porchlight::core::clip::{clock, ClipData};
+use porchlight::core::hold::Hold;
 use porchlight::core::layout::{fit_by_priority, keep_aspect, Edge};
 use porchlight::core::lifecycle::PopupLife;
 use porchlight::core::model::AlertType;
@@ -25,7 +26,7 @@ use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub use crate::app::overlay::Btn;
@@ -105,8 +106,8 @@ pub struct View {
     pub order: u64,
     /// What it last told other apps about its place in the stack.
     pub published: Option<Values>,
-    /// The user is moving or resizing it (until the app has dealt with the result).
-    pub dragging: bool,
+    /// The mouse has it: the stack leaves it where it is.
+    pub hold: Hold,
     /// Where the app last put it (to tell the user's moves from its own).
     pub placed: Rect,
     anim: Option<Anim>,
@@ -212,7 +213,7 @@ impl View {
             resized: false,
             order: 0,
             published: None,
-            dragging: false,
+            hold: Hold::default(),
             placed: Rect::new(0, 0, 0, 0),
             anim: None,
             on_top: true,
@@ -741,6 +742,20 @@ impl View {
         }
     }
 
+    /// The mouse has it: a restack must not move it now.
+    pub fn is_held(&mut self) -> bool {
+        self.hold.keeps(unsafe { GetCapture() } == self.hwnd)
+    }
+
+    /// Stops a slide where the window is now. False: there was none.
+    fn stop_slide(&mut self) -> bool {
+        let slid = self.anim.take().is_some();
+        if slid {
+            self.placed = self.rect();
+        }
+        slid
+    }
+
     fn anim_step(&mut self) {
         let Some(a) = self.anim else {
             unsafe {
@@ -1056,10 +1071,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     v.render();
                 } else if (sp.x - d.start.x).abs() > GetSystemMetrics(SM_CXDRAG) || (sp.y - d.start.y).abs() > GetSystemMetrics(SM_CYDRAG) {
                     v.drag = None;
+                    v.hold.start();
                     drop(v);
                     let _ = ReleaseCapture();
                     // let Windows move the window (snapping and WM_EXITSIZEMOVE included)
                     SendMessageW(hwnd, WM_SYSCOMMAND, WPARAM(0xF012), LPARAM(0));
+                    if rc.try_borrow_mut().map(|mut v| v.hold.asked()).unwrap_or(false) {
+                        crate::app::ui_queue::stack_changed();
+                    }
                 }
             } else {
                 let hot = v.scene.as_ref().and_then(|s| s.hit(x, y));
@@ -1093,6 +1112,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     let mut sp = POINT { x, y };
                     let _ = ClientToScreen(hwnd, &mut sp);
                     v.drag = Some(Drag { start: sp, last: sp, panning: false });
+                    let slid = v.stop_slide();
+                    v.hold.press(slid);
                     SetCapture(hwnd);
                 }
             }
@@ -1104,6 +1125,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let up = v.scene.as_ref().and_then(|s| s.hit(x, y));
             let pressed = v.pressed.take();
             v.drag = None;
+            if v.hold.release() {
+                crate::app::ui_queue::stack_changed();
+            }
             if pressed == Some(Btn::Talk) {
                 push(Cmd::Talk { view: id, down: false });
             } else if let (Some(p), Some(u)) = (pressed, up) {
@@ -1120,6 +1144,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             v.pressed = None;
             v.drag = None;
+            if v.hold.release() {
+                crate::app::ui_queue::stack_changed();
+            }
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
@@ -1195,11 +1222,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_ENTERSIZEMOVE => {
             v.resized = false;
-            v.dragging = true;
-            if v.anim.take().is_some() {
-                // caught while sliding: the drag starts here
-                v.placed = v.rect();
-            }
+            v.hold.moving();
+            // (caught while sliding: the drag starts here)
+            v.stop_slide();
             // the drop outline needs the stack as it is now
             crate::app::ui_queue::stack_changed();
             LRESULT(0)

@@ -6,6 +6,7 @@ pub mod core {
     pub mod clip;
     pub mod past;
     pub mod events;
+    pub mod hold;
     pub mod icon;
     pub mod lifecycle;
     pub mod misc;
