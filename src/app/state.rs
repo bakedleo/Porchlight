@@ -833,8 +833,8 @@ impl App {
         for (m, r) in now.members.iter().zip(rects) {
             let Some(&id) = now.own.get(&m.hwnd) else { continue };
             self.with_view(id, |v| {
-                // (one being dragged follows the mouse; `placed` stays where the drag began)
-                if !v.dragging {
+                // (one that is pressed or dragged stays with the mouse; `placed` stays where the drag began)
+                if !v.is_held() {
                     v.move_to(r, animate);
                 }
             });
@@ -1568,7 +1568,7 @@ impl App {
     /// was put); resizing keeps that size until it closes. Either way it is kept open.
     fn on_moved(&mut self, id: u64, resized: bool) {
         let Some((before, after, fs, floating)) = self.with_view(id, |v| {
-            v.dragging = false;
+            v.hold.end();
             (v.placed, v.rect(), v.fullscreen.is_some(), v.floating)
         }) else {
             return;
@@ -2492,7 +2492,7 @@ impl App {
         // (not while monitors come and go: `displays_at`)
         if now >= self.next_stack_check && self.displays_at.is_none() {
             self.next_stack_check = now + 2000;
-            let dragging = self.views.values().any(|v| v.try_borrow().map(|v| v.dragging).unwrap_or(false));
+            let dragging = self.views.values().any(|v| v.try_borrow().map(|v| v.hold.is_moving()).unwrap_or(false));
             if !self.stack.is_empty() || dragging {
                 self.relayout_stack(true);
             }

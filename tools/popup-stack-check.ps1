@@ -131,7 +131,7 @@ function Settled([string]$what, [double]$s = 1.5, [long]$skip = 0, [int]$count =
     $ok = Wait-For { -not [T]::Check((Pids), $skip) -and ($count -lt 0 -or (& $n) -eq $count) } $s
     $took = $t.Elapsed.TotalSeconds
     if ($ok) { Start-Sleep -Milliseconds 300; $ok = -not [T]::Check((Pids), $skip) }
-    if (-not $ok) { Fail "${what}: $([T]::Check((Pids), $skip)) ($(& $n) windows, expected $count)" }
+    if (-not $ok) { Fail "${what}: $([T]::Check((Pids), $skip)) ($(& $n) windows, expected $count): $(([T]::All() | Where-Object Ver -ne 0 | Sort-Object Order | ForEach-Object { "$((Get-Process -Id $_.Pid -ErrorAction SilentlyContinue).Name) $($_.Rect)" }) -join ' | ')" }
     [math]::Round($took, 2)
 }
 # stacked windows in order
@@ -196,7 +196,7 @@ Scenario "resize on each side" {
     # bigger than the screen: limited in its shape
     [void](Peer "size $($b.N) 4000 1000"); [void](Settled "peer too big" 1.5 0 3)
 }
-# (top right for these two: the demo's notification stays over the bottom right while nobody uses the PC)
+# (at the top for all that drags: the demo's notification stays over the bottom right while nobody uses the PC)
 Scenario "drag out, others change meanwhile" {
     Start-Porch -windows @{ corner = "topRight" }; Start-Peer; [void](Peer "corner 2")
     $a = Open-Cam 0; $b = Open-Peer; $c = Open-Cam 1; [void](Settled "opened" 2 0 3)
@@ -214,7 +214,7 @@ Scenario "drag out, others change meanwhile" {
     Order-Is "without it" $c, $b.H, $x.H
 }
 Scenario "hardly moved while the stack changes" {
-    Start-Porch; Start-Peer
+    Start-Porch -windows @{ corner = "topLeft" }; Start-Peer; [void](Peer "corner 1")
     $b = Open-Peer; $a = Open-Cam 0; [void](Settled "opened" 2 0 2); $w = Win $a
     Press $a ($w.X + 240) ($w.Y + 135)
     try {
@@ -224,14 +224,65 @@ Scenario "hardly moved while the stack changes" {
     } finally { Release }
     [void](Settled "let go" 1.5 0 1)
 }
+Scenario "pressed and held still while the stack changes" {
+    Start-Porch -windows @{ corner = "topLeft" }; Start-Peer; [void](Peer "corner 1")
+    $a = $null
+    foreach ($end in "let go", "capture lost", "dragged") {
+        $b = Open-Peer 320 120; if (-not $a) { $a = Open-Cam 0 } else { $t = Win $b.H; Drag $b.H ($t.X + 5) 4 $null }
+        [void](Settled "opened" 2 0 2); Order-Is "opened" $b.H, $a; $w = Win $a; $c = Centre $w
+        Press $a $c[0] $c[1]
+        [void](Peer "close $($b.N)"); Start-Sleep -Milliseconds 2500
+        Expect ((Win $a).Rect -eq $w.Rect) "${end}: the pressed window moved from $($w.Rect) to $((Win $a).Rect)"
+        if ($end -eq "capture lost") { [void][T]::PostMessage([IntPtr]$a, 0x1F, 0, 0); [void](Settled $end 1.5 0 1) }
+        if ($end -eq "dragged") {
+            [void][T]::SetCursorPos($c[0] - 6, $c[1]); Start-Sleep -Milliseconds 60; Glide ($c[0] + 700) ($c[1] + 300)
+            $n = Win $a; Expect ([math]::Abs($n.X - $w.X - 700) -le 14 -and [math]::Abs($n.Y - $w.Y - 300) -le 14) "dragged to $($n.Rect)"
+        }
+        Release; [void](Settled $end 1.5 0 $(if ($end -eq "dragged") { 0 } else { 1 }))
+    }
+}
+Scenario "pressed during a slide" {
+    Start-Porch -windows @{ corner = "topLeft" }; Start-Peer; [void](Peer "corner 1")
+    $a = Open-Cam 0; [void](Settled "opened" 2 0 1); $home1 = Win $a; $between = 0
+    $places = foreach ($n in 1..6) {
+        $b = Open-Peer 320 120; $t = Win $b.H; Drag $b.H ($t.X + 5) 4 $null; [void](Settled "opened $n" 2 0 2); $w = Win $a
+        [void][T]::SetCursorPos($w.X + 200, $w.Y + 60); Start-Sleep -Milliseconds 300
+        [void](Peer "close $($b.N)"); Start-Sleep -Milliseconds (15 * $n)
+        [T]::mouse_event(2, 0, 0, 0, 0); Start-Sleep -Milliseconds 60; $p = Win $a
+        if ($p.Y -gt $home1.Y) { $between++ }
+        Start-Sleep -Milliseconds 700; Expect ((Win $a).Rect -eq $p.Rect) "${n}: it slid on from $($p.Rect) to $((Win $a).Rect)"
+        Release; [void](Settled "let go $n" 1.5 0 1); $p.Y - $home1.Y
+    }
+    Expect ($between -ge 3) "only $between of 6 presses came before the end of the slide"
+    "held $($places -join ', ') px before its place"
+}
+Scenario "clicks, double-clicks, a zoomed picture" {
+    Start-Porch -windows @{ corner = "topLeft" }; Start-Peer; [void](Peer "corner 1")
+    $a = Open-Cam 0; $b = Open-Peer 320 120; [void](Settled "opened" 2 0 2); $w = Win $a; $c = Centre $w; $size = $w.Size
+    foreach ($n in 1..5) {
+        # (the button is up again before Windows begins the move)
+        Press $a $c[0] $c[1]; [void][T]::SetCursorPos($c[0] - 6, $c[1] + 3); [T]::mouse_event(4, 0, 0, 0, 0); Start-Sleep -Milliseconds 700
+    }
+    [void](Settled "short moves" 1.5 0 2)
+    Press $a $c[0] $c[1]; Release; [T]::mouse_event(2, 0, 0, 0, 0); Release
+    Expect ([bool](Wait-For { (Win $a).W -ge 1920 } 2)) "a double-click: no full screen"; [void](Settled "full screen" 1.5 $a 2)
+    Start-Sleep -Milliseconds 700; Press $a 900 500; Release; [T]::mouse_event(2, 0, 0, 0, 0); Release
+    Expect ([bool](Wait-For { (Win $a).W -lt 1920 } 2)) "a double-click: still full screen"; [void](Settled "back" 2 0 2); Order-Is "back" $a, $b.H
+    # zoomed in: a drag moves the picture, not the window, and afterwards the stack goes on
+    $x = Open-Peer 320 120; $t = Win $x.H; Drag $x.H ($t.X + 5) 4 $null; [void](Settled "one before it" 2 0 3); $w = Win $a; $c = Centre $w
+    foreach ($n in 1..4) { [void][T]::PostMessage([IntPtr]$a, 0x20A, (120 -shl 16), (($c[1] -shl 16) -bor $c[0])) }; Start-Sleep -Milliseconds 300
+    Press $a $c[0] $c[1]; Glide ($c[0] - 100) ($c[1] - 40); Expect ((Win $a).Rect -eq $w.Rect) "the zoomed window moved"
+    [void](Peer "close $($x.N)"); Start-Sleep -Milliseconds 600; Expect ((Win $a).Rect -eq $w.Rect) "it moved while its picture was held"
+    Release; [void](Settled "picture let go" 1.5 0 2)
+}
 Scenario "drop between the other app's windows" {
-    Start-Porch; Start-Peer
+    Start-Porch -windows @{ corner = "topLeft" }; Start-Peer; [void](Peer "corner 1")
     $b = Open-Peer; $c = Open-Peer; $a = Open-Cam 0; [void](Settled "opened" 2 0 3)
     $script:o = $null
     foreach ($round in 1..2) {
         # first from the stack, then from outside
         $t = Win $c.H
-        Drag $a ($t.X - 30) ($t.Y + 20) {
+        Drag $a ($t.X + 30) ($t.Y + 20) {
             Start-Sleep -Milliseconds 200; $script:o = Outline
             Expect ($null -ne $o) "no outline"
             if ($o) { Expect ($o.Ver -eq 0 -and $o.Order -eq 0) "the outline has values" }
@@ -239,10 +290,10 @@ Scenario "drop between the other app's windows" {
         [void](Settled "dropped ($round)" 1.5 0 3); Order-Is "dropped ($round)" $b.H, $a, $c.H
         if ($o) { Expect ($o.Rect -eq (Win $a).Rect) "outline at $($o.Rect), window at $((Win $a).Rect)" }
         Expect ($null -eq (Outline)) "the outline stayed"
-        if ($round -eq 1) { Drag $a 200 200 $null; [void](Settled "out" 1.5 0 2) }
+        if ($round -eq 1) { Drag $a 900 200 $null; [void](Settled "out" 1.5 0 2) }
     }
     # below the first one, then the peer's between Porchlight's
-    $t = Win $b.H; Drag $a ($t.X - 10) ($t.Y + 20) $null; [void](Settled "dropped first" 1.5 0 3); Order-Is "dropped first" $a, $b.H, $c.H
+    $t = Win $b.H; Drag $a ($t.X + 10) ($t.Y + 20) $null; [void](Settled "dropped first" 1.5 0 3); Order-Is "dropped first" $a, $b.H, $c.H
     $d = Open-Cam 1; [void](Settled "one more" 2 0 4)
     $t = Win $b.H; Drag $c.H ($t.X + 5) ($t.Y - 8) $null; [void](Settled "the peer's dropped" 1.5 0 4)
 }
