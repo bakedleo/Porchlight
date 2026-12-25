@@ -321,8 +321,8 @@ Scenario "no endless messages" {
 }
 Scenario "Porchlight's own gap only while alone" {
     Start-Porch -windows @{ corner = "topRight"; gap = 30 }; Start-Peer; [void](Peer "corner 2")
-    $a = Open-Cam 0; $b = Open-Cam 1
-    $gap = { (Win $b).Y - (Win $a).Y - (Win $a).Ht }
+    $first = Open-Cam 0; $second = Open-Cam 1
+    $gap = { (Win $second).Y - (Win $first).Y - (Win $first).Ht }
     Expect ([bool](Wait-For { (& $gap) -eq 30 } 2)) "alone: gap $(& $gap)"
     $c = Open-Peer; [void](Settled "shared" 1.5 0 3); Expect ((& $gap) -eq 12) "shared: gap $(& $gap)"
     [void](Peer "close $($c.N)"); Expect ([bool](Wait-For { (& $gap) -eq 30 } 2)) "alone again: gap $(& $gap)"
