@@ -49,6 +49,8 @@ from, and it talks only to your console.
     It comes back at the normal size. Dragging a window within the stack reorders it.
   - Opening a camera again puts it back at the end of the stack, at the normal size. A
     resize lasts until the window is closed.
+  - Other apps can put their popups in the same stack, so that none cover each other: see
+    [docs/popup-stack.md](docs/popup-stack.md). Drag windows between the other app's as usual.
 - **Camera windows are just video.** The controls float over the picture when you move the
   mouse and fade away when you stop.
   - Drag to move, drag any edge or corner to resize (the shape is kept), scroll to zoom in and

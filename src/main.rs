@@ -21,6 +21,7 @@ mod app {
     pub mod overlay;
     pub mod paint;
     pub mod past;
+    pub mod popupstack;
     pub mod recordings;
     pub mod theme;
     pub mod toast;
@@ -180,28 +181,46 @@ fn main() {
 
 /// Test hook: `--script "2000:menu=20,4000:traymenu,6000:hotkey=3"` queues commands at
 /// the given times (ms after start), so menus and windows can be checked without clicking.
+/// `--script -` takes them from standard input instead, a line each, as they come.
 #[cfg(windows)]
 fn run_script(script: &str) {
-    use app::ui_queue::{push, Cmd};
+    if script == "-" {
+        std::thread::spawn(|| {
+            for line in std::io::stdin().lines().map_while(Result::ok) {
+                let (name, arg) = line.split_once('=').unwrap_or((&line, ""));
+                let (name, arg) = (name.trim().to_string(), arg.trim().to_string());
+                let _ = slint::invoke_from_event_loop(move || script_step(&name, arg));
+            }
+        });
+        return;
+    }
     for step in script.split(',').filter(|s| !s.trim().is_empty()) {
         let Some((at, action)) = step.split_once(':') else { continue };
         let Ok(at) = at.trim().parse::<u64>() else { continue };
         let (name, arg) = action.split_once('=').unwrap_or((action, ""));
         let (name, arg) = (name.trim().to_string(), arg.trim().to_string());
-        slint::Timer::single_shot(std::time::Duration::from_millis(at), move || match name.as_str() {
-            "menu" => push(Cmd::Menu(arg.parse().unwrap_or(0))),
-            "trayclick" => push(Cmd::TrayClick),
-            "hotkey" => push(Cmd::Hotkey(arg.parse().unwrap_or(0))),
-            "traymenu" => push(Cmd::TrayMenu),
-            "checkupdates" => push(Cmd::Ui(app::ui::UiAct::CheckUpdates)),
-            "quit" => push(Cmd::Menu(99)),
-            "clip" => push(Cmd::Clip(arg.parse().unwrap_or(0))),
-            "older" => push(Cmd::Ui(app::ui::UiAct::HistoryMore)),
-            "history" => push(Cmd::FillHistory(arg.parse().unwrap_or(10))),
-            // stands in for the Windows theme; the app looks again when Windows sends WM_SETTINGCHANGE
-            "wintheme" => std::env::set_var("PORCHLIGHT_THEME", arg),
-            "panic" => panic!("scripted test panic"),
-            other => log::warn!("script: unknown action {other}"),
-        });
+        slint::Timer::single_shot(std::time::Duration::from_millis(at), move || script_step(&name, arg));
+    }
+}
+
+#[cfg(windows)]
+fn script_step(name: &str, arg: String) {
+    use app::ui_queue::{push, Cmd};
+    match name {
+        "menu" => push(Cmd::Menu(arg.parse().unwrap_or(0))),
+        "trayclick" => push(Cmd::TrayClick),
+        "hotkey" => push(Cmd::Hotkey(arg.parse().unwrap_or(0))),
+        "traymenu" => push(Cmd::TrayMenu),
+        "checkupdates" => push(Cmd::Ui(app::ui::UiAct::CheckUpdates)),
+        "quit" => push(Cmd::Menu(99)),
+        "clip" => push(Cmd::Clip(arg.parse().unwrap_or(0))),
+        // stands in for choosing another corner in Settings (0 to 3, in the order shown there)
+        "corner" => push(Cmd::Corner(arg.parse().unwrap_or(0))),
+        "older" => push(Cmd::Ui(app::ui::UiAct::HistoryMore)),
+        "history" => push(Cmd::FillHistory(arg.parse().unwrap_or(10))),
+        // stands in for the Windows theme; the app looks again when Windows sends WM_SETTINGCHANGE
+        "wintheme" => std::env::set_var("PORCHLIGHT_THEME", arg),
+        "panic" => panic!("scripted test panic"),
+        other => log::warn!("script: unknown action {other}"),
     }
 }

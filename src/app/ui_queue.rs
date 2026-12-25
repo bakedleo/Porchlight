@@ -15,9 +15,12 @@ pub enum Cmd {
     ViewMenu { view: u64 },
     /// A snapshot decoded for the clipboard (DIB and PNG bytes).
     Clipboard { dib: Vec<u8>, png: Vec<u8> },
-    /// A move or resize ended; `slot` is the stack position it was dropped on, if any.
-    /// `resized`: the user pulled at an edge.
-    Moved { view: u64, slot: Option<usize>, resized: bool },
+    /// A move or resize ended. `resized`: the user pulled at an edge.
+    Moved { view: u64, resized: bool },
+    /// Another app changed the shared stack, or it is needed fresh: look again.
+    StackChanged,
+    /// Test hook: another corner for the stack.
+    Corner(usize),
     TrayMenu,
     /// Windows changed its theme or accent colour.
     ThemeChanged,
@@ -102,6 +105,20 @@ pub fn push(c: Cmd) {
     }
 }
 
+thread_local!(static STACK_CHANGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// Queues a look at the shared stack, once however many windows were told (UI thread only).
+pub fn stack_changed() {
+    if !STACK_CHANGED.with(|s| s.replace(true)) {
+        push(Cmd::StackChanged);
+    }
+}
+
+/// The look at the stack begins: what comes from now on needs another one.
+pub fn stack_seen() {
+    STACK_CHANGED.with(|s| s.set(false));
+}
+
 /// Queues a command from any thread.
 pub fn post(c: Cmd) {
     // Cmd holds only Send data
@@ -179,7 +196,8 @@ pub fn snap_window(hwnd: HWND, r: Rect) -> Rect {
     }
 }
 
-/// The stack as last laid out: where it is, and the windows in it (handle, size), in order.
+/// The stack as last laid out: where it is, and the windows in it (handle, size), in order,
+/// those of other apps included.
 #[derive(Debug, Clone)]
 pub struct StackInfo {
     pub work: Rect,

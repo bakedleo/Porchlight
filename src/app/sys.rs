@@ -251,6 +251,10 @@ pub fn monitor_for(device: &str) -> Monitor {
 
 /// DPI scale of the monitor holding `r`.
 pub fn scale_at(r: porchlight::core::placement::Rect) -> f32 {
+    dpi_at(r) as f32 / 96.0
+}
+
+pub fn dpi_at(r: porchlight::core::placement::Rect) -> u32 {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -258,7 +262,7 @@ pub fn scale_at(r: porchlight::core::placement::Rect) -> f32 {
         let m = MonitorFromPoint(POINT { x: r.x + r.w / 2, y: r.y + r.h / 2 }, MONITOR_DEFAULTTOPRIMARY);
         let (mut x, mut y) = (96u32, 96u32);
         let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y);
-        x as f32 / 96.0
+        x
     }
 }
 

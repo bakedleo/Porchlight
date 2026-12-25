@@ -1,6 +1,6 @@
 [package]
 name = "porchlight"
-version = "1.6.1"
+version = "1.7.0"
 edition = "2021"
 description = "Windows tray app that pops up UniFi Protect cameras on alerts"
 license = "MIT"
@@ -57,6 +57,7 @@ windows = { version = "0.58", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
     "Win32_System_Registry",
+    "Win32_System_SystemInformation",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",

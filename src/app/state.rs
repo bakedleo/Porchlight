@@ -10,7 +10,8 @@ use crate::app::recordings::Recordings;
 use crate::app::sys::{self, mono_ms, now_ms};
 use crate::app::theme;
 use crate::app::tray::{self, MenuItem, Status};
-use crate::app::ui_queue::{post, Cmd, StackInfo, STACK, WIN_RECTS, WORK_AREAS};
+use crate::app::popupstack;
+use crate::app::ui_queue::{post, stack_seen, Cmd, StackInfo, STACK, WIN_RECTS, WORK_AREAS};
 use crate::app::updater::{self, UpdateMsg};
 use porchlight::core::clip::{clip_range, ClipData};
 use porchlight::core::events::{AlertChange, AlertRuns, EventEngine, Left};
@@ -20,6 +21,7 @@ use porchlight::core::model::{AlertType, Camera, ProtectEvent};
 use porchlight::core::placement::{self, MoveOutcome, PopupSlot, Rect};
 use porchlight::core::rules::{match_rule, Action, Rule, ScheduleWindow, StreamQuality};
 use porchlight::core::settings::{Settings, UpdateChannel, UpdateMode};
+use porchlight::core::shared_stack::{self, Member, Values};
 use porchlight::core::snooze::{self, FOREVER};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
@@ -86,8 +88,10 @@ pub struct App {
     seq: u64,
     /// camera -> its window (one per camera)
     pub cam_views: HashMap<String, u64>,
-    /// Windows stacked from the corner, in order (windows dragged out are not in it).
+    /// Windows stacked from the corner (windows dragged out are not in it). Their place is their
+    /// `order`, as windows of other apps may be between them.
     pub stack: Vec<u64>,
+    next_stack_check: u64,
     /// What the running alert of each camera is for.
     alerts: AlertRuns,
     /// Cameras whose window was closed during the alert that still runs: it does not open again.
@@ -195,6 +199,7 @@ impl App {
             seq: 0,
             cam_views: HashMap::new(),
             stack: vec![],
+            next_stack_check: 0,
             alerts: AlertRuns::default(),
             closed: HashSet::new(),
             cooldown: HashMap::new(),
@@ -302,7 +307,7 @@ impl App {
     // ---------------------------------------------------------------- command dispatch
 
     pub fn handle(&mut self, cmd: Cmd) {
-        let refresh = !matches!(cmd, Cmd::MicLevel { .. } | Cmd::Moved { .. } | Cmd::TrayClick | Cmd::TrayMenu);
+        let refresh = !matches!(cmd, Cmd::MicLevel { .. } | Cmd::Moved { .. } | Cmd::StackChanged | Cmd::TrayClick | Cmd::TrayMenu);
         self.handle_inner(cmd);
         if refresh && flyout::is_open() {
             flyout::update(self.fly_state());
@@ -350,7 +355,15 @@ impl App {
                     log::warn!("clipboard: {e:#}");
                 }
             }
-            Cmd::Moved { view, slot, resized } => self.on_moved(view, slot, resized),
+            Cmd::Moved { view, resized } => self.on_moved(view, resized),
+            Cmd::StackChanged => {
+                stack_seen();
+                self.relayout_stack(true);
+            }
+            Cmd::Corner(n) => {
+                self.settings.windows.corner = placement::Corner::ALL[n.min(3)];
+                self.restack_all();
+            }
             Cmd::TrayMenu | Cmd::TrayClick => self.toggle_flyout(),
             Cmd::ThemeChanged => {
                 if theme::refresh() {
@@ -733,11 +746,67 @@ impl App {
             .collect()
     }
 
-    /// The monitor the windows stack on, and its scale.
-    fn stack_monitor(&self) -> (Rect, f32) {
+    /// Where the windows stack now.
+    fn stack_place(&self) -> StackPlace {
         let w = &self.settings.windows;
         let mon = sys::chosen_monitor(&w.monitor, &w.monitor_id).unwrap_or_else(|| sys::monitor_for(""));
-        (mon.work, sys::scale_at(mon.work))
+        let dpi = sys::dpi_at(mon.work);
+        StackPlace { work: mon.work, corner: w.corner, monitor: shared_stack::monitor_value(mon.full.x, mon.full.y), dpi, scale: dpi as f32 / 96.0 }
+    }
+
+    /// The windows stacked at `p` in order, those of other apps included, without `skip`.
+    fn read_stack(&self, p: &StackPlace, skip: Option<u64>) -> StackNow {
+        let monitors: Vec<u64> = sys::monitors().iter().map(|m| shared_stack::monitor_value(m.full.x, m.full.y)).collect();
+        let mut members: Vec<Member> = popupstack::others(&monitors)
+            .into_iter()
+            .filter(|(_, v)| v.monitor == p.monitor && v.corner == shared_stack::corner_value(p.corner))
+            .map(|(hwnd, v)| Member { hwnd, order: v.order, size: shared_stack::size_of(v.size) })
+            .collect();
+        let shared = !members.is_empty();
+        let gap = if shared { shared_stack::shared_gap(p.dpi) } else { (self.settings.windows.gap as f32 * p.scale) as i32 };
+        let mut own = HashMap::new();
+        for id in self.stack.iter().filter(|&&id| Some(id) != skip) {
+            let Some(v) = self.views.get(id) else { continue };
+            let v = v.borrow();
+            let hwnd = v.hwnd.0 as usize as u64;
+            let size = v.size.unwrap_or_else(|| self.default_size(&v.camera_id, p.scale));
+            own.insert(hwnd, *id);
+            members.push(Member { hwnd, order: v.order, size: if shared { p.limit(size) } else { size } });
+        }
+        shared_stack::sort(&mut members);
+        StackNow { members, own, shared, gap }
+    }
+
+    /// Tells other apps about the stacked windows, where something changed.
+    fn publish_stack(&self, p: &StackPlace) {
+        let mut changed = false;
+        for id in &self.stack {
+            changed |= self
+                .with_view(*id, |v| {
+                    let size = v.size.unwrap_or_else(|| self.default_size(&v.camera_id, p.scale));
+                    let now = Values { order: v.order, corner: shared_stack::corner_value(p.corner), monitor: p.monitor, size: shared_stack::size_value(p.limit(size)) };
+                    if v.published == Some(now) {
+                        return false;
+                    }
+                    popupstack::publish(v.hwnd, &now);
+                    v.published = Some(now);
+                    true
+                })
+                .unwrap_or(false);
+        }
+        if changed {
+            popupstack::tell_all();
+        }
+    }
+
+    /// Takes a window out of the stack, for other apps too. The rest is laid out by the caller.
+    fn leave_stack(&mut self, id: u64, v: &ViewRc) {
+        self.stack.retain(|&i| i != id);
+        let Ok(mut v) = v.try_borrow_mut() else { return };
+        if v.published.take().is_some() {
+            popupstack::unpublish(v.hwnd);
+            popupstack::tell_all();
+        }
     }
 
     /// Default size of `camera`'s window at `scale`: the set width (doorbells narrower, taller).
@@ -754,37 +823,36 @@ impl App {
 
     /// Lays the stacked windows out from the corner, in stack order. Windows that moved
     /// slide to their new place (closing the gap a closed window left).
+    /// Other apps' windows keep their places in between; those apps move them.
     fn relayout_stack(&mut self, animate: bool) {
-        let (work, scale) = self.stack_monitor();
-        let gap = (self.settings.windows.gap as f32 * scale) as i32;
         self.stack.retain(|id| self.views.contains_key(id));
-        let sizes: Vec<(i32, i32)> = self
-            .stack
-            .iter()
-            .map(|id| {
-                let v = self.views[id].borrow();
-                v.size.unwrap_or_else(|| self.default_size(&v.camera_id, scale))
-            })
-            .collect();
-        let rects = placement::stack_rects(work, self.settings.windows.corner, &sizes, gap);
-        for (id, r) in self.stack.clone().into_iter().zip(rects) {
-            self.with_view(id, |v| v.move_to(r, animate));
+        let p = self.stack_place();
+        self.publish_stack(&p);
+        let now = self.read_stack(&p, None);
+        let rects = placement::stack_rects(p.work, p.corner, &now.sizes(), now.gap);
+        for (m, r) in now.members.iter().zip(rects) {
+            let Some(&id) = now.own.get(&m.hwnd) else { continue };
+            self.with_view(id, |v| {
+                // (one being dragged follows the mouse; `placed` stays where the drag began)
+                if !v.dragging {
+                    v.move_to(r, animate);
+                }
+            });
         }
         // for drags: where the stack is and what size each window takes in it
-        let members: Vec<(isize, (i32, i32))> = self.stack.iter().zip(&sizes).map(|(id, z)| (self.views[id].borrow().hwnd.0 as isize, *z)).collect();
+        let members: Vec<(isize, (i32, i32))> = now.members.iter().map(|m| (m.hwnd as isize, m.size)).collect();
         let all: Vec<(isize, (i32, i32))> = self
             .views
             .iter()
             .filter_map(|(id, v)| {
                 let v = v.try_borrow().ok()?;
                 let in_stack = self.stack.contains(id);
-                let z = if in_stack { v.size } else { None }.unwrap_or_else(|| self.default_size(&v.camera_id, scale));
-                Some((v.hwnd.0 as isize, z))
+                let z = if in_stack { v.size } else { None }.unwrap_or_else(|| self.default_size(&v.camera_id, p.scale));
+                Some((v.hwnd.0 as isize, if now.shared { p.limit(z) } else { z }))
             })
             .collect();
-        let corner = self.settings.windows.corner;
-        let reach = (48.0 * scale) as i32;
-        STACK.with(|s| *s.borrow_mut() = Some(StackInfo { work, corner, gap, reach, members, sizes: all }));
+        let reach = shared_stack::drop_reach(p.dpi);
+        STACK.with(|s| *s.borrow_mut() = Some(StackInfo { work: p.work, corner: p.corner, gap: now.gap, reach, members, sizes: all }));
         self.sync_win_rects();
     }
 
@@ -847,23 +915,14 @@ impl App {
         // one recording at a time, in the same place
         let old = self.views.iter().find(|(_, v)| v.try_borrow().map(|v| v.clip.is_some()).unwrap_or(false)).map(|(id, _)| *id);
         let place = old.and_then(|id| self.with_view(id, |v| (v.floating && v.fullscreen.is_none()).then(|| (v.rect(), v.portrait))).flatten());
+        let portrait = self.camera(camera).map(|c| c.is_portrait()).unwrap_or(false);
+        let place = place.filter(|p| p.1 == portrait).map(|p| p.0);
         if let Some(id) = old {
             self.close_view(id);
         }
         let data = std::sync::Arc::new(ClipData::default());
         let clip = camview::Clip { data: data.clone(), small: None, from, to, label: clip_label(when_ms) };
-        let (id, _) = self.open_window_for(camera, true, true, StreamQuality::Medium, Some(clip));
-        if let Some((r, portrait)) = place {
-            if self.with_view(id, |v| v.portrait) == Some(portrait) {
-                self.stack.retain(|&i| i != id);
-                self.with_view(id, |v| {
-                    v.floating = true;
-                    v.size = Some((r.w, r.h));
-                    v.move_to(r, false);
-                });
-                self.relayout_stack(true);
-            }
-        }
+        let (id, _) = self.open_window_for(camera, true, true, StreamQuality::Medium, Some(clip), place);
         self.with_view(id, |v| v.set_notice(Some("Getting the recording...".into())));
         self.recordings.fetch(&self.client, id, camera, from, to, &data);
     }
@@ -962,13 +1021,12 @@ impl App {
 
     /// Opens `camera`'s window at the end of the stack (it must not be open yet).
     fn open_window(&mut self, camera: &str, permanent: bool, muted: bool, quality: StreamQuality) -> (u64, ViewRc) {
-        self.open_window_for(camera, permanent, muted, quality, None)
+        self.open_window_for(camera, permanent, muted, quality, None, None)
     }
 
-    fn open_window_for(&mut self, camera: &str, permanent: bool, muted: bool, quality: StreamQuality, clip: Option<camview::Clip>) -> (u64, ViewRc) {
+    /// `outside`: it opens there instead, out of the stack.
+    fn open_window_for(&mut self, camera: &str, permanent: bool, muted: bool, quality: StreamQuality, clip: Option<camview::Clip>, outside: Option<Rect>) -> (u64, ViewRc) {
         let live = clip.is_none();
-        let (work, scale) = self.stack_monitor();
-        let (w, h) = self.default_size(camera, scale);
         let id = self.next_id;
         self.next_id += 1;
         self.seq += 1;
@@ -979,14 +1037,23 @@ impl App {
         v.muted = muted;
         v.quality = quality;
         // created at its place in the stack (computed with it included), so it does not slide in
-        self.stack.push(id);
-        let mut sizes: Vec<(i32, i32)> = self.stack[..self.stack.len() - 1].iter().filter_map(|i| self.views.get(i)).map(|v| {
-            let v = v.borrow();
-            v.size.unwrap_or_else(|| self.default_size(&v.camera_id, scale))
-        }).collect();
-        sizes.push((w, h));
-        let gap = (self.settings.windows.gap as f32 * scale) as i32;
-        let r = *placement::stack_rects(work, self.settings.windows.corner, &sizes, gap).last().unwrap_or(&Rect::new(work.x, work.y, w, h));
+        let r = match outside {
+            Some(r) => {
+                v.floating = true;
+                v.size = Some((r.w, r.h));
+                r
+            }
+            None => {
+                let p = self.stack_place();
+                let now = self.read_stack(&p, None);
+                let (w, h) = self.default_size(camera, p.scale);
+                v.order = shared_stack::join_order(&now.orders(), popupstack::tick());
+                self.stack.push(id);
+                let mut sizes = now.sizes();
+                sizes.push(if now.shared { p.limit((w, h)) } else { (w, h) });
+                *placement::stack_rects(p.work, p.corner, &sizes, now.gap).last().unwrap_or(&Rect::new(p.work.x, p.work.y, w, h))
+            }
+        };
         let rc = camview::create(v, r, true);
         let vol = self.settings.volumes.get(camera).copied().unwrap_or(100);
         if let Some(s) = rc.borrow_mut().surface.as_mut() {
@@ -996,11 +1063,12 @@ impl App {
         if live {
             self.cam_views.insert(camera.to_string(), id);
         }
-        // the others may have moved (a closed window's gap not closed yet): settle them
-        self.relayout_stack(true);
         // never activated: the tray panel stays open while cameras are opened from it, and the
         // user keeps the keyboard; a click on the window activates it
         camview::show(&rc.borrow(), false);
+        // other apps hear of it now that it shows, and the windows that may have moved (a closed
+        // window's gap not closed yet) settle
+        self.relayout_stack(true);
         if live {
             self.request_stream(id, camera, quality);
         }
@@ -1161,9 +1229,9 @@ impl App {
                 self.cooldown.insert((camera, rule), mono_ms() + s as u64 * 1000);
             }
         }
-        camview::destroy(&rc);
         let stacked = self.stack.contains(&id);
-        self.stack.retain(|&i| i != id);
+        self.leave_stack(id, &rc);
+        camview::destroy(&rc);
         if stacked {
             // the windows above (or below) slide in to close the gap
             self.relayout_stack(true);
@@ -1266,8 +1334,15 @@ impl App {
             v.size = None;
             v.invalidate();
         });
-        self.stack.retain(|&i| i != id);
-        self.stack.push(id);
+        let orders = self.read_stack(&self.stack_place(), Some(id)).orders();
+        self.join_stack(id, shared_stack::join_order(&orders, popupstack::tick()));
+    }
+
+    fn join_stack(&mut self, id: u64, order: u64) {
+        self.with_view(id, |v| v.order = order);
+        if !self.stack.contains(&id) {
+            self.stack.push(id);
+        }
         self.relayout_stack(true);
     }
 
@@ -1491,17 +1566,25 @@ impl App {
 
     /// The user moved or resized a window. Moving takes it out of the stack (it stays where it
     /// was put); resizing keeps that size until it closes. Either way it is kept open.
-    fn on_moved(&mut self, id: u64, slot: Option<usize>, resized: bool) {
-        let Some((before, after, fs, floating)) = self.with_view(id, |v| (v.placed, v.rect(), v.fullscreen.is_some(), v.floating)) else { return };
+    fn on_moved(&mut self, id: u64, resized: bool) {
+        let Some((before, after, fs, floating)) = self.with_view(id, |v| {
+            v.dragging = false;
+            (v.placed, v.rect(), v.fullscreen.is_some(), v.floating)
+        }) else {
+            return;
+        };
         if fs {
             return;
         }
         let tol = (6.0 * sys::scale_at(after)) as i32;
         let outcome = placement::classify_move(placement::drag_start(before, after, resized), after, tol);
         if outcome == MoveOutcome::Unchanged {
+            // the stack may have changed meanwhile
+            self.relayout_stack(true);
             return;
         }
-        if let (Some(pos), MoveOutcome::DraggedOut) = (slot, outcome) {
+        let order = if outcome == MoveOutcome::DraggedOut { self.drop_order(id, after, floating) } else { None };
+        if let Some(order) = order {
             // dropped near the stack: it joins there (a window from the stack keeps its size,
             // one coming back from outside takes the default size, like a reopened one)
             self.with_view(id, |v| {
@@ -1511,10 +1594,7 @@ impl App {
                 }
                 v.floating = false;
             });
-            self.stack.retain(|&i| i != id);
-            let pos = pos.min(self.stack.len());
-            self.stack.insert(pos, id);
-            self.relayout_stack(true);
+            self.join_stack(id, order);
             return;
         }
         self.with_view(id, |v| {
@@ -1527,10 +1607,23 @@ impl App {
             }
         });
         if outcome == MoveOutcome::DraggedOut && !floating {
-            self.stack.retain(|&i| i != id);
+            if let Some(rc) = self.views.get(&id).cloned() {
+                self.leave_stack(id, &rc);
+            }
         }
         // a resize keeps its place in the stack; a drag out leaves a gap to close
         self.relayout_stack(true);
+    }
+
+    /// The place in the stack a window dropped at `at` joins, as an order number. None: too far.
+    fn drop_order(&self, id: u64, at: Rect, floating: bool) -> Option<u64> {
+        let p = self.stack_place();
+        let now = self.read_stack(&p, Some(id));
+        let v = self.views.get(&id)?.borrow();
+        let size = if floating { None } else { v.size }.unwrap_or_else(|| self.default_size(&v.camera_id, p.scale));
+        let size = if now.shared { p.limit(size) } else { size };
+        let (pos, _) = placement::drop_slot(p.work, p.corner, &now.sizes(), now.gap, at, size, shared_stack::drop_reach(p.dpi))?;
+        Some(shared_stack::drop_order(&now.orders(), pos, popupstack::tick()))
     }
 
     // ---------------------------------------------------------------- doorbell
@@ -2395,6 +2488,15 @@ impl App {
         if self.displays_at.map(|t| now >= t).unwrap_or(false) {
             self.displays_changed();
         }
+        // another app may have ended without a word, or the taskbar changed size
+        // (not while monitors come and go: `displays_at`)
+        if now >= self.next_stack_check && self.displays_at.is_none() {
+            self.next_stack_check = now + 2000;
+            let dragging = self.views.values().any(|v| v.try_borrow().map(|v| v.dragging).unwrap_or(false));
+            if !self.stack.is_empty() || dragging {
+                self.relayout_stack(true);
+            }
+        }
         if self.save_at.map(|t| now >= t).unwrap_or(false) {
             self.save();
         }
@@ -2440,11 +2542,12 @@ impl App {
         self.talk = None;
         self.mic_test = None;
         sys::closing("camera windows");
-        let ids: Vec<u64> = self.views.keys().copied().collect();
-        for id in ids {
-            if let Some(rc) = self.views.remove(&id) {
-                camview::destroy(&rc);
-            }
+        let views = std::mem::take(&mut self.views);
+        for (id, rc) in &views {
+            self.leave_stack(*id, rc);
+        }
+        for rc in views.values() {
+            camview::destroy(rc);
         }
         sys::closing("tray icon");
         tray::remove();
@@ -2458,6 +2561,42 @@ impl App {
         self.shutdown();
         sys::closing("event loop");
         let _ = slint::quit_event_loop();
+    }
+}
+
+/// The corner of the monitor the windows stack in.
+struct StackPlace {
+    work: Rect,
+    corner: placement::Corner,
+    monitor: u64,
+    dpi: u32,
+    scale: f32,
+}
+
+impl StackPlace {
+    /// The size a window takes in a stack it shares with other apps.
+    fn limit(&self, size: (i32, i32)) -> (i32, i32) {
+        let gap = shared_stack::shared_gap(self.dpi);
+        shared_stack::limit_size(size, (self.work.w - 2 * gap, self.work.h - 2 * gap))
+    }
+}
+
+/// The stack as it is now, in order.
+struct StackNow {
+    members: Vec<Member>,
+    /// This app's windows in it: handle -> view.
+    own: HashMap<u64, u64>,
+    /// Another app has windows in it: everyone uses the same gap and sizes.
+    shared: bool,
+    gap: i32,
+}
+
+impl StackNow {
+    fn sizes(&self) -> Vec<(i32, i32)> {
+        self.members.iter().map(|m| m.size).collect()
+    }
+    fn orders(&self) -> Vec<u64> {
+        self.members.iter().map(|m| m.order).collect()
     }
 }
 

@@ -16,6 +16,7 @@ pub mod core {
     pub mod protect;
     pub mod rules;
     pub mod settings;
+    pub mod shared_stack;
     pub mod snooze;
     pub mod thumbs;
     pub mod update;

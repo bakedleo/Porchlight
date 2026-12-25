@@ -15,6 +15,7 @@ use porchlight::core::lifecycle::PopupLife;
 use porchlight::core::model::AlertType;
 use porchlight::core::placement::Rect;
 use porchlight::core::rules::StreamQuality;
+use porchlight::core::shared_stack::Values;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -100,8 +101,12 @@ pub struct View {
     pub floating: bool,
     /// The user pulls at an edge (not: Windows changed its size on another monitor).
     pub resized: bool,
-    /// While dragged: the stack position it would join if dropped now.
-    pub drop_slot: Option<usize>,
+    /// Its place in the stack: lower numbers are nearer the corner (see core::shared_stack).
+    pub order: u64,
+    /// What it last told other apps about its place in the stack.
+    pub published: Option<Values>,
+    /// The user is moving or resizing it (until the app has dealt with the result).
+    pub dragging: bool,
     /// Where the app last put it (to tell the user's moves from its own).
     pub placed: Rect,
     anim: Option<Anim>,
@@ -205,7 +210,9 @@ impl View {
             size: None,
             floating: false,
             resized: false,
-            drop_slot: None,
+            order: 0,
+            published: None,
+            dragging: false,
             placed: Rect::new(0, 0, 0, 0),
             anim: None,
             on_top: true,
@@ -764,6 +771,10 @@ impl View {
                 None => {
                     let mut r = RECT::default();
                     let _ = GetWindowRect(self.hwnd, &mut r);
+                    if let Some(a) = self.anim.take() {
+                        // still on its way to its place: it goes back to that one
+                        r = RECT { left: a.to.x, top: a.to.y, right: a.to.right(), bottom: a.to.bottom() };
+                    }
                     self.fullscreen = Some(r);
                     let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
                     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -953,6 +964,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     // no frame: the video reaches the window edge. Answered before borrowing the view, because
     // our own SetWindowPos calls (full screen, slide-in) send it while the view is borrowed.
     if msg == WM_NCCALCSIZE && wp.0 != 0 {
+        return LRESULT(0);
+    }
+    // another app changed the shared stack (also answered while the view is borrowed)
+    if msg == crate::app::popupstack::changed_message() {
+        crate::app::ui_queue::stack_changed();
         return LRESULT(0);
     }
     let Some(rc) = view_of(hwnd) else { return DefWindowProcW(hwnd, msg, wp, lp) };
@@ -1179,12 +1195,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_ENTERSIZEMOVE => {
             v.resized = false;
-            v.drop_slot = None;
+            v.dragging = true;
+            if v.anim.take().is_some() {
+                // caught while sliding: the drag starts here
+                v.placed = v.rect();
+            }
+            // the drop outline needs the stack as it is now
+            crate::app::ui_queue::stack_changed();
             LRESULT(0)
         }
         WM_EXITSIZEMOVE => {
             crate::app::slotmark::show(None, hwnd);
-            push(Cmd::Moved { view: id, slot: v.drop_slot.take(), resized: v.resized });
+            push(Cmd::Moved { view: id, resized: v.resized });
             LRESULT(0)
         }
         WM_MOVING => {
@@ -1194,7 +1216,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let snapped = crate::app::ui_queue::snap_window(hwnd, cur);
                 // near the stack (and not full screen): show where it would join
                 let slot = if v.fullscreen.is_none() { crate::app::ui_queue::stack_slot(hwnd, snapped) } else { None };
-                v.drop_slot = slot.map(|s| s.0);
                 crate::app::slotmark::show(slot.map(|s| s.1), hwnd);
                 r.left = snapped.x;
                 r.top = snapped.y;
