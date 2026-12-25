@@ -1,7 +1,8 @@
 # Builds, signs and publishes a Porchlight release on git.szehner.com.
 #   tools/release.ps1 -Notes notes.md              version from Cargo.toml; "-mN" versions go out as pre-releases
 #   tools/release.ps1 -Notes notes.md -DryRun      build, zip and sign only (dist\)
-# Run with PowerShell 7 (pwsh). Needs: the release key (tools/release-key.ps1 -New, once), libmpv-2.dll in ..\porchlight-deps\mpv,
+# Run with PowerShell 7 (pwsh). Needs: the release key (tools/release-key.ps1 -New, once), the
+# code-signing certificate (tools/codesign.ps1), libmpv-2.dll in ..\porchlight-deps\mpv,
 # and the Forgejo token in ~/.ssh/forgejo_claude.token (never printed).
 param([Parameter(Mandatory)] [string]$Notes, [switch]$DryRun, [string]$MpvDir)
 $ErrorActionPreference = "Stop"
@@ -13,6 +14,8 @@ $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' |
 $tag = "v$version"
 $pre = $version.Contains("-")
 Write-Host "Porchlight $version ($(if ($pre) { 'pre-release' } else { 'release' }))"
+
+& (Join-Path $PSScriptRoot "codesign.ps1") -Show  # stops here, before the long build, when the certificate is missing
 
 if (-not $DryRun) {
     if (git status --porcelain) { throw "commit first: the working tree has changes" }
@@ -31,6 +34,9 @@ $stage = Join-Path $dist "stage"
 if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
 New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item target\release\porchlight.exe $stage
+# Authenticode, before the hash and the minisign signature. The uninstaller stays unsigned on purpose: a signed
+# one needs an unins000.msg next to it, which installs updated from an older version would not have.
+& (Join-Path $PSScriptRoot "codesign.ps1") -Sign (Join-Path $stage "porchlight.exe")
 Copy-Item (Join-Path $MpvDir "libmpv-2.dll") $stage
 Copy-Item README.md, LICENSE $stage
 # The uninstaller program goes into the zip too, so that an in-app update can replace the installed one
@@ -56,11 +62,12 @@ Write-Host "dist ready: $zipName  sha256 $hash"
 & $iscc /Qp "/DAppVer=$version" "/DFileVer=$numeric" "/DSrcDir=$stage" "/DOutDir=$dist" (Join-Path $repo "installer\porchlight.iss")
 if ($LASTEXITCODE) { throw "installer build failed" }
 $setup = Join-Path $dist "porchlight-setup-x64.exe"
+& (Join-Path $PSScriptRoot "codesign.ps1") -Sign $setup
 $shash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
 Set-Content -Path "$setup.sha256" -Value "$shash  porchlight-setup-x64.exe" -NoNewline -Encoding ascii
 & (Join-Path $PSScriptRoot "release-key.ps1") -Sign $setup -Version $version
 if (-not (Test-Path "$setup.minisig")) { throw "signing the installer failed" }
-Write-Host "installer ready: sha256 $shash (not Authenticode-signed: no code-signing certificate on this PC)"
+Write-Host "installer ready: sha256 $shash"
 if ($DryRun) { return }
 
 $token = (Get-Content (Join-Path $HOME ".ssh\forgejo_claude.token") -Raw).Trim()

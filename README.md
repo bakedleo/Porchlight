@@ -143,8 +143,9 @@ from, and it talks only to your console.
      Windows starts* option (on by default; the same setting as in Porchlight's *About* page).
    - You can uninstall it from *Settings → Apps*. The uninstaller asks whether to keep your
      settings.
-   - The installer is not code-signed, so Windows SmartScreen may warn: choose *More info →
-     Run anyway*. Each download has a `.sha256` and a minisign `.minisig` next to it, so you
+   - The installer and `porchlight.exe` are signed by *Zehner Software* with a self-signed
+     certificate, which Windows does not know. SmartScreen may therefore warn: choose *More
+     info → Run anyway*. Each download has a `.sha256` and a minisign `.minisig` next to it, so you
      can check it.
    - **Portable instead:** unzip `porchlight-windows-x64.zip` anywhere and run
      `porchlight.exe`, with `libmpv-2.dll` next to it.
@@ -221,8 +222,9 @@ cargo test --lib
 cargo build --release
 ```
 
-Releases are made with `tools/release.ps1`. It builds, zips, signs with the release key, and
-publishes.
+Releases are made with `tools/release.ps1`. It builds, signs the exe and the
+installer with the code-signing certificate (`tools/codesign.ps1`), zips, signs with the release
+key, and publishes.
 
 ## Known limits
 

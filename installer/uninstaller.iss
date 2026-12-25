@@ -15,7 +15,7 @@
 AppId=PorchlightUninstallerBuild
 AppName=Porchlight
 AppVersion={#AppVer}
-AppPublisher=Porchlight
+AppPublisher=Zehner Software
 VersionInfoVersion={#FileVer}
 DefaultDirName={tmp}\porchlight-uninstaller
 CreateUninstallRegKey=no

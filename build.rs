@@ -102,7 +102,7 @@ BEGIN
   BEGIN
     BLOCK "040904b0"
     BEGIN
-      VALUE "CompanyName", "Porchlight"
+      VALUE "CompanyName", "Zehner Software"
       VALUE "FileDescription", "Porchlight - UniFi Protect alerts"
       VALUE "FileVersion", "{ver}"
       VALUE "ProductName", "Porchlight"
