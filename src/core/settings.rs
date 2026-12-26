@@ -222,7 +222,7 @@ impl Default for Settings {
 /// Format of settings.json: 2 since 1.1.1 (ring time default 10 s), 3 since
 /// 1.2.0-m2 (colour scheme no longer follows the icon by default), 4 since 1.7.0 (no hotkeys by
 /// default).
-pub const SETTINGS_VERSION: u32 = 4;
+pub const SETTINGS_VERSION: u32 = 5;
 
 impl Settings {
     pub fn from_json(s: &str) -> anyhow::Result<Settings> {
@@ -250,6 +250,12 @@ impl Settings {
                 if key == old {
                     key.clear();
                 }
+            }
+        }
+        if s.version < 5 {
+            // 1.7.2: the default rule's name is in title case; a name the user gave stays
+            for r in s.rules.iter_mut().filter(|r| r.name == "People, vehicles and animals") {
+                r.name = "People, Vehicles and Animals".into();
             }
         }
         s.version = SETTINGS_VERSION;
@@ -359,6 +365,19 @@ mod tests {
         assert_eq!(again.hotkeys.assigned(), all);
         assert_eq!(Settings::from_json(&again.to_json()).unwrap(), s);
         assert_eq!(Settings::default().import_json(&s.export_json()).unwrap().hotkeys.assigned(), all);
+    }
+
+    #[test]
+    fn default_rule_name_moves_to_title_case_once() {
+        let mut s = Settings::default();
+        s.rules[0].name = "my own rule".into();
+        s.rules[1].name = "People, vehicles and animals".into();
+        let same = Settings::from_json(&s.to_json()).unwrap();
+        assert_eq!(same.rules, s.rules); // written by this version: a choice, stays
+        s.version = 4;
+        let moved = Settings::from_json(&s.to_json()).unwrap();
+        assert_eq!(moved.rules[0].name, "my own rule");
+        assert_eq!(moved.rules[1].name, "People, Vehicles and Animals");
     }
 
     #[test]

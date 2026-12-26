@@ -162,7 +162,7 @@ fn lay(n: usize, s: f32, max_h: i32, setup: bool) -> Lay {
     let pad = px(14.0, s);
     let header_h = px(60.0, s);
     let all_top = header_h;
-    // the accent button only before setup ("Set up Porchlight"); after that the cameras follow the header
+    // the accent button only before setup ("Set Up Porchlight"); after that the cameras follow the header
     let all = if setup { rect(pad, all_top, w - pad, all_top + px(42.0, s)) } else { rect(pad, all_top, w - pad, all_top) };
     let section_y = all.bottom + px(if setup { 14.0 } else { 2.0 }, s);
     let rows_top = section_y + px(26.0, s);
@@ -295,7 +295,7 @@ impl Fly {
             let a = l.all;
             let ac = if self.hover == Some(Hit::Setup) { crate::app::overlay::shade(p.accent, if p.dark { -0.08 } else { 0.1 }) } else { p.accent };
             g.round_rect(a.left, a.top, a.right - a.left, a.bottom - a.top, 6.0 * s, ac, 255);
-            let label = "Set up Porchlight";
+            let label = "Set Up Porchlight";
             let lf = em(14.0, 600);
             let lw = measure(label, lf) + px(26.0, s);
             let lx = (a.left + a.right) / 2 - lw / 2;
@@ -404,8 +404,8 @@ impl Fly {
 
         // footer
         crate::app::gdi::fill(dc, rect(0, l.footer_top, l.w, l.footer_top + px(1.0, s).max(1)), crate::app::overlay::colorref(p.line));
-        let snooze_label = self.state.snooze.clone().unwrap_or_else(|| "Snooze alerts".into());
-        for (hit, r, gl, label, enabled) in [(Hit::Snooze, l.snooze, glyph::QUIET, snooze_label.as_str(), true), (Hit::CloseAll, l.close_all, glyph::CLOSE_ALL, "Close windows", self.state.any_open), (Hit::Quit, l.quit, glyph::POWER, "Quit", true)] {
+        let snooze_label = self.state.snooze.clone().unwrap_or_else(|| "Snooze Alerts".into());
+        for (hit, r, gl, label, enabled) in [(Hit::Snooze, l.snooze, glyph::QUIET, snooze_label.as_str(), true), (Hit::CloseAll, l.close_all, glyph::CLOSE_ALL, "Close Windows", self.state.any_open), (Hit::Quit, l.quit, glyph::POWER, "Quit", true)] {
             if enabled && self.hover == Some(hit) {
                 g.round_rect(r.left, r.top, r.right - r.left, r.bottom - r.top, 5.0 * s, if self.pressed == Some(hit) { p.pressed } else { p.hover }, 255);
             }

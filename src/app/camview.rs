@@ -311,7 +311,7 @@ impl View {
                 Some(CallState::Ringing { .. }) => chips.push(("Ringing".into(), GREEN, 1.0, WHITE)),
                 Some(CallState::InCall { since, .. }) => {
                     let t = now.saturating_sub(*since) / 1000;
-                    chips.push((format!("On call {}:{:02}", t / 60, t % 60), GREEN, 1.0, WHITE));
+                    chips.push((format!("On Call {}:{:02}", t / 60, t % 60), GREEN, 1.0, WHITE));
                 }
                 _ => {}
             }
@@ -371,9 +371,9 @@ impl View {
                 let ch = overlay::chrome();
                 let mut pills: Vec<(Btn, &str, &str, Option<(u32, u32)>)> = vec![(Btn::MuteMic, if *mic_muted { glyph::MIC_OFF } else { glyph::MIC }, if *mic_muted { "Unmute" } else { "Mute" }, if *mic_muted { Some((ch.accent, ch.on_accent)) } else { None })];
                 if *push_to_talk {
-                    pills.push((Btn::Talk, glyph::MIC, "Hold to talk", if self.st(Btn::Talk).on { Some((GREEN, WHITE)) } else { None }));
+                    pills.push((Btn::Talk, glyph::MIC, "Hold to Talk", if self.st(Btn::Talk).on { Some((GREEN, WHITE)) } else { None }));
                 }
-                pills.push((Btn::HangUp, glyph::HANG_UP, "Hang up", Some((RED, WHITE))));
+                pills.push((Btn::HangUp, glyph::HANG_UP, "Hang Up", Some((RED, WHITE))));
                 let meter_w = if w > sc.px(380.0) { sc.px(96.0) } else { 0 };
                 let n = pills.len() as i32;
                 let pw = sc.px(130.0).min((w - 2 * pad - meter_w - (n - 1) * gap) / n);

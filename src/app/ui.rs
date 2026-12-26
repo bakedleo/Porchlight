@@ -103,11 +103,11 @@ fn ask_file(w: &SettingsWindow, what: PickFor) {
         const SOUNDS: &[(&str, &str)] = &[("Sounds", "*.wav;*.mp3;*.ogg;*.m4a;*.flac")];
         const SETTINGS: &[(&str, &str)] = &[("Settings", "*.json")];
         let p = match what {
-            PickFor::Chime => sys::file_dialog(owner, false, "Choose a sound", SOUNDS, ""),
-            PickFor::Ring => sys::file_dialog(owner, false, "Choose a ring sound", SOUNDS, ""),
-            PickFor::Export => sys::file_dialog(owner, true, "Export settings", SETTINGS, "porchlight-settings.json"),
-            PickFor::Import => sys::file_dialog(owner, false, "Import settings", SETTINGS, ""),
-            PickFor::Snapshots => sys::folder_dialog(owner, "Save snapshots to"),
+            PickFor::Chime => sys::file_dialog(owner, false, "Choose a Sound", SOUNDS, ""),
+            PickFor::Ring => sys::file_dialog(owner, false, "Choose a Ring Sound", SOUNDS, ""),
+            PickFor::Export => sys::file_dialog(owner, true, "Export Settings", SETTINGS, "porchlight-settings.json"),
+            PickFor::Import => sys::file_dialog(owner, false, "Import Settings", SETTINGS, ""),
+            PickFor::Snapshots => sys::folder_dialog(owner, "Save Snapshots To"),
         };
         DIALOG.store(false, SeqCst);
         if let Some(p) = p {
@@ -402,9 +402,9 @@ impl App {
         self.speaker_devices = audio::devices(false);
         let db = &self.settings.doorbell;
         let pick = |list: &[audio::Device], id: &str| list.iter().position(|d| d.id == id).map(|i| i as i32 + 1).unwrap_or(0);
-        let mut mics = vec!["Default microphone".to_string()];
+        let mut mics = vec!["Default Microphone".to_string()];
         mics.extend(self.mic_devices.iter().map(|d| d.name.clone()));
-        let mut spk = vec!["Default speakers".to_string()];
+        let mut spk = vec!["Default Speakers".to_string()];
         spk.extend(self.speaker_devices.iter().map(|d| d.name.clone()));
         w.set_mic_devices(strings(mics));
         w.set_speaker_devices(strings(spk));
@@ -539,7 +539,7 @@ impl App {
         let types: Vec<AlertType> = self.rule_types.iter().filter(|(_, c)| *c).map(|(t, _)| *t).collect();
         let cameras: Vec<String> = if w.get_r_all_cameras() { vec![] } else { self.rule_cams.iter().filter(|c| c.2).map(|c| c.0.clone()).collect() };
         if !w.get_r_all_cameras() && cameras.is_empty() {
-            return Err("Pick at least one camera, or tick All cameras.".into());
+            return Err("Pick at least one camera, or tick All Cameras.".into());
         }
         let action = match w.get_r_action() {
             1 => Action::Call,
@@ -659,7 +659,7 @@ impl App {
     pub fn refresh_history(&self) {
         use chrono::TimeZone;
         let Some(w) = &self.history_win else { return };
-        // camera filter: "All cameras" + every camera seen in the history or connected now
+        // camera filter: "All Cameras" + every camera seen in the history or connected now
         let mut cams: Vec<(String, String)> = self.cameras.iter().map(|c| (c.id.clone(), c.name.clone())).collect();
         for e in self.history.iter() {
             if !cams.iter().any(|c| c.0 == e.camera_id) {
@@ -667,7 +667,7 @@ impl App {
             }
         }
         sort_cameras(&mut cams, &self.settings.camera_order, |c| &c.0, |c| &c.1);
-        let mut names = vec!["All cameras".to_string()];
+        let mut names = vec!["All Cameras".to_string()];
         names.extend(cams.iter().map(|c| c.1.clone()));
         // the camera chosen stays chosen when the list changes (cameras moved, renamed, added)
         let mut shown = self.filter_cams.borrow_mut();
@@ -856,7 +856,7 @@ impl App {
                 true
             }),
             UiAct::AddRule => {
-                self.settings.rules.insert(0, Rule::new("New rule", &[AlertType::Person], Action::Popup));
+                self.settings.rules.insert(0, Rule::new("New Rule", &[AlertType::Person], Action::Popup));
                 self.save();
                 self.fill_rules(0);
             }
@@ -1292,7 +1292,7 @@ fn bring_to_front(w: &slint::Window) {
 fn show_monitors(w: &SettingsWindow, st: &porchlight::core::settings::Windows) -> Vec<(String, String)> {
     let mons = sys::monitors();
     let ids = sys::monitor_ids(&mons);
-    let mut names = vec!["Primary monitor".to_string()];
+    let mut names = vec!["Primary Monitor".to_string()];
     let mut rows = vec![(String::new(), String::new())];
     for (i, (m, id)) in mons.iter().zip(&ids).enumerate() {
         names.push(format!("{} - {}x{}{}", i + 1, m.full.w, m.full.h, if m.primary { " (primary)" } else { "" }));
@@ -1302,7 +1302,7 @@ fn show_monitors(w: &SettingsWindow, st: &porchlight::core::settings::Windows) -
     if !st.monitor.is_empty() || !st.monitor_id.is_empty() {
         at = porchlight::core::monitor::find(&ids, &st.monitor, &st.monitor_id).map(|i| i + 1).unwrap_or(rows.len());
         if at == rows.len() {
-            names.push("Your monitor (not connected)".into());
+            names.push("Your Monitor (not connected)".into());
             rows.push(Default::default());
         }
         rows[at] = (st.monitor.clone(), st.monitor_id.clone());

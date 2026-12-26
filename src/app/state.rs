@@ -278,7 +278,7 @@ impl App {
         let mut keys = vec![];
         let mut bad = vec![];
         for (i, text) in self.settings.hotkeys.assigned() {
-            let (id, label) = [(HK_DISMISS, "Close alert windows"), (HK_SNOOZE, "Snooze or resume"), (HK_ANSWER, "Answer or hang up")][i];
+            let (id, label) = [(HK_DISMISS, "Close Alert Windows"), (HK_SNOOZE, "Snooze or Resume Alerts"), (HK_ANSWER, "Answer or Hang Up the Doorbell")][i];
             match parse_hotkey(text) {
                 Some((m, vk)) => keys.push((id, m, vk, label)),
                 None => bad.push(format!("{label}: cannot read \"{text}\"")),
@@ -986,7 +986,7 @@ impl App {
             let safe: String = name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
             let at = chrono::Local.timestamp_millis_opt(from).single().unwrap_or_else(chrono::Local::now);
             let file = format!("{} {}.mp4", safe.trim(), at.format("%Y-%m-%d %H.%M.%S"));
-            let result = match sys::save_dialog(owner, "Save clip", &file, "MP4 video", "mp4") {
+            let result = match sys::save_dialog(owner, "Save Clip", &file, "MP4 Video", "mp4") {
                 Ok(None) => None,
                 Err(e) => Some(Err(format!("{e:#}"))),
                 Ok(Some(path)) => Some(write_clip(&data, &path).map(|_| path.file_name().unwrap_or_default().to_string_lossy().into_owned()).map_err(|e| e.to_string())),
@@ -1322,7 +1322,7 @@ impl App {
         }
     }
 
-    /// "Back to stack": a dragged-out window rejoins the stack at its end, at the default size.
+    /// "Back to Stack": a dragged-out window rejoins the stack at its end, at the default size.
     fn back_to_stack(&mut self, id: u64) {
         let Some(floating) = self.with_view(id, |v| v.floating && v.fullscreen.is_none()) else { return };
         if !floating {
@@ -1469,15 +1469,15 @@ impl App {
             let paused = self.with_view(id, |v| v.surface.as_ref().and_then(|s| s.clip.as_ref()).map(|c| c.paused || c.ended)).flatten().unwrap_or(false);
             let items = vec![
                 it(M_VIEW + 11, if paused { "Play\tSpace" } else { "Pause\tSpace" }, false),
-                it(M_VIEW + 12, "Save clip...", false),
-                it(M_VIEW, "Take snapshot\tS", false),
-                it(M_VIEW + 1, "Full screen\tF", fs),
+                it(M_VIEW + 12, "Save Clip...", false),
+                it(M_VIEW, "Take Snapshot\tS", false),
+                it(M_VIEW + 1, "Full Screen\tF", fs),
                 it(M_VIEW + 2, "Sound\tM", !muted),
-                it(M_VIEW + 4, "Always on top\tT", on_top),
-                MenuItem::Item { id: M_VIEW + 6, text: "Reset zoom\t0".into(), enabled: zoomed, checked: false, bold: false },
-                MenuItem::Item { id: M_VIEW + 10, text: "Back to stack".into(), enabled: floating && !fs, checked: false, bold: false },
+                it(M_VIEW + 4, "Always on Top\tT", on_top),
+                MenuItem::Item { id: M_VIEW + 6, text: "Reset Zoom\t0".into(), enabled: zoomed, checked: false, bold: false },
+                MenuItem::Item { id: M_VIEW + 10, text: "Back to Stack".into(), enabled: floating && !fs, checked: false, bold: false },
                 MenuItem::Sep,
-                it(M_VIEW + 13, "Watch live", false),
+                it(M_VIEW + 13, "Watch Live", false),
                 MenuItem::Sep,
                 it(M_VIEW + 9, "Close\tCtrl+W", false),
             ];
@@ -1486,16 +1486,16 @@ impl App {
         }
         let camera = self.with_view(id, |v| v.camera_id.clone()).unwrap_or_default();
         let items = vec![
-            it(M_VIEW, "Take snapshot\tS", false),
-            it(M_VIEW + 1, "Full screen\tF", fs),
+            it(M_VIEW, "Take Snapshot\tS", false),
+            it(M_VIEW + 1, "Full Screen\tF", fs),
             it(M_VIEW + 2, "Sound\tM", !muted),
             MenuItem::Sub { text: format!("Quality: {}\tH", quality.label()), items: q_items },
-            if permanent { it(M_VIEW + 4, "Always on top\tT", on_top) } else { it(M_VIEW + 5, "Keep open\tP", false) },
-            MenuItem::Item { id: M_VIEW + 6, text: "Reset zoom\t0".into(), enabled: zoomed, checked: false, bold: false },
-            MenuItem::Item { id: M_VIEW + 10, text: "Back to stack".into(), enabled: floating && !fs, checked: false, bold: false },
+            if permanent { it(M_VIEW + 4, "Always on Top\tT", on_top) } else { it(M_VIEW + 5, "Keep Open\tP", false) },
+            MenuItem::Item { id: M_VIEW + 6, text: "Reset Zoom\t0".into(), enabled: zoomed, checked: false, bold: false },
+            MenuItem::Item { id: M_VIEW + 10, text: "Back to Stack".into(), enabled: floating && !fs, checked: false, bold: false },
             MenuItem::Sep,
             it(M_VIEW + 7, "Open in UniFi Protect", false),
-            it(M_VIEW + 8, "Open snapshots folder", false),
+            it(M_VIEW + 8, "Open Snapshots Folder", false),
             MenuItem::Sep,
             self.snooze_items(&camera, M_VIEW + 30),
             MenuItem::Sep,
@@ -1508,8 +1508,8 @@ impl App {
     fn snooze_items(&self, camera: &str, base: u32) -> MenuItem {
         let item = |id: u32, text: &str| MenuItem::Item { id: base + id, text: text.into(), enabled: true, checked: false, bold: false };
         match self.settings.snooze.camera(camera, now_ms()) {
-            Some(_) => item(3, "Resume its alerts"),
-            None => MenuItem::Sub { text: "Snooze its alerts".into(), items: vec![item(0, "15 minutes"), item(1, "1 hour"), item(2, "Until I resume")] },
+            Some(_) => item(3, "Resume Its Alerts"),
+            None => MenuItem::Sub { text: "Snooze Its Alerts".into(), items: vec![item(0, "15 Minutes"), item(1, "1 Hour"), item(2, "Until I Resume")] },
         }
     }
 
@@ -1779,7 +1779,7 @@ impl App {
     /// to see and hear who is there.
     fn talk_failed(&mut self, id: u64, error: &str) {
         log::warn!("talkback failed: {error}");
-        tray::notify("Two-way talk did not start", error);
+        tray::notify("Two-Way Talk Did Not Start", error);
         let Some((cam, line)) = self.with_view(id, |v| (v.camera_id.clone(), v.call_line)) else { return };
         self.with_view(id, |v| {
             v.muted_before = None;
@@ -2008,10 +2008,10 @@ impl App {
         let item = |id: u32, text: &str, enabled: bool| MenuItem::Item { id, text: text.into(), enabled, checked: false, bold: false };
         let open = self.cam_views.contains_key(&c.id);
         let items = vec![
-            item(1, if open { "Close window" } else { "Open window" }, c.connected),
+            item(1, if open { "Close Window" } else { "Open Window" }, c.connected),
             MenuItem::Sep,
-            item(2, "Move up", i > 0),
-            item(3, "Move down", i + 1 < cams.len()),
+            item(2, "Move Up", i > 0),
+            item(3, "Move Down", i + 1 < cams.len()),
             item(4, "Hide", true),
             MenuItem::Sep,
             self.snooze_items(&c.id, 10),
@@ -2095,7 +2095,7 @@ impl App {
             ConnStatus::Error(e) => (format!("Not connected: {}", e.chars().take(48).collect::<String>()), StatusKind::Bad),
             ConnStatus::NotConfigured => ("Not set up. Open Settings to connect.".to_string(), StatusKind::Bad),
         };
-        let snooze = self.settings.snooze.all.map(|t| if t == FOREVER { "Resume alerts".to_string() } else { snooze::left(t, now) });
+        let snooze = self.settings.snooze.all.map(|t| if t == FOREVER { "Resume Alerts".to_string() } else { snooze::left(t, now) });
         FlyState {
             cams,
             status,
@@ -2189,10 +2189,10 @@ impl App {
 
     fn show_snooze_menu(&mut self) {
         let items = vec![
-            MenuItem::Item { id: 0, text: "Snooze alerts for".into(), enabled: false, checked: false, bold: false },
-            MenuItem::Item { id: M_SNOOZE_15, text: "15 minutes".into(), enabled: true, checked: false, bold: false },
-            MenuItem::Item { id: M_SNOOZE_60, text: "1 hour".into(), enabled: true, checked: false, bold: false },
-            MenuItem::Item { id: M_SNOOZE_FOREVER, text: "Until I resume".into(), enabled: true, checked: false, bold: false },
+            MenuItem::Item { id: 0, text: "Snooze Alerts For".into(), enabled: false, checked: false, bold: false },
+            MenuItem::Item { id: M_SNOOZE_15, text: "15 Minutes".into(), enabled: true, checked: false, bold: false },
+            MenuItem::Item { id: M_SNOOZE_60, text: "1 Hour".into(), enabled: true, checked: false, bold: false },
+            MenuItem::Item { id: M_SNOOZE_FOREVER, text: "Until I Resume".into(), enabled: true, checked: false, bold: false },
         ];
         tray::show_menu(items, Cmd::Menu);
     }
@@ -2305,7 +2305,7 @@ impl App {
                     self.update.ready = None; // an older one was downloaded earlier
                 }
                 if !self.update.asked && self.update.available.as_deref() != Some(&version) {
-                    tray::notify("Porchlight update", &format!("Version {version} is available. Open Settings > Updates to install it."));
+                    tray::notify("Porchlight Update", &format!("Version {version} is available. Open Settings > Updates to install it."));
                 }
                 self.update.available = Some(version);
                 if self.update.install_when_ready {
@@ -2381,7 +2381,7 @@ impl App {
                 let s = self.status.clone();
                 self.on_client(ToUi::Status(s));
                 self.update.status = format!("Version {version} did not start, so Porchlight kept {}.", porchlight::VERSION);
-                tray::notify("Update rolled back", &self.update.status.clone());
+                tray::notify("Update Rolled Back", &self.update.status.clone());
             }
             Err(e) => {
                 tray::create();
@@ -2389,7 +2389,7 @@ impl App {
                 let s = self.status.clone();
                 self.on_client(ToUi::Status(s));
                 self.update.status = format!("Update failed: {e:#}");
-                tray::notify("Update failed", &self.update.status.clone());
+                tray::notify("Update Failed", &self.update.status.clone());
             }
         }
         self.refresh_update_ui();
@@ -2509,7 +2509,7 @@ impl App {
             if !self.after_update_signalled && now - self.started > 3000 {
                 self.after_update_signalled = true;
                 updater::signal_started(pid);
-                tray::notify("Porchlight updated", &format!("Now running version {}.", porchlight::VERSION));
+                tray::notify("Porchlight Updated", &format!("Now running version {}.", porchlight::VERSION));
             }
         }
         // updates

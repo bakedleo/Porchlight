@@ -159,7 +159,7 @@ pub fn default_rules() -> Vec<Rule> {
     vec![
         Rule::new("Doorbell", &[AlertType::DoorbellRing], Action::Call),
         Rule::new(
-            "People, vehicles and animals",
+            "People, Vehicles and Animals",
             &[AlertType::Person, AlertType::Vehicle, AlertType::Animal],
             Action::Popup,
         ),

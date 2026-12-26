@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 /// Opening the history again asks the console again after this long.
 const FRESH_MS: u64 = 60_000;
-/// So many come back with "Show them"; "Load older" brings the rest.
+/// So many come back with "Show Them"; "Load Older" brings the rest.
 const SHOWN_AGAIN: usize = 100;
 /// How far back to ask: longer than any console keeps recordings.
 const REACH_MS: i64 = 400 * 86_400_000;
@@ -222,7 +222,7 @@ impl App {
         self.ask_past(Asked::New(from, now_ms()));
     }
 
-    /// "Load older", "Try again" and "Show them".
+    /// "Load Older", "Try Again" and "Show Them".
     pub fn more_past(&mut self) {
         if self.past.loading {
             return;
@@ -315,19 +315,19 @@ impl App {
             return ("Getting detections from the console...".into(), "");
         }
         if let Some(e) = p.error.as_ref().filter(|_| !p.store.items.is_empty()) {
-            return (format!("Nothing new from the console: {e}. These are the saved ones."), "Try again");
+            return (format!("Nothing new from the console: {e}. These are the saved ones."), "Try Again");
         }
         if let Some(e) = &p.error {
-            return (format!("No detections from the console: {e}."), "Try again");
+            return (format!("No detections from the console: {e}."), "Try Again");
         }
         if p.store.newest == 0 {
             return Default::default();
         }
         if self.cleared_reached() {
-            return ("The console still has detections from before you cleared this list.".into(), "Show them");
+            return ("The console still has detections from before you cleared this list.".into(), "Show Them");
         }
         match p.store.oldest.filter(|_| p.store.more).and_then(|o| chrono::Local.timestamp_millis_opt(o).single()) {
-            Some(t) => (format!("Detections from the console back to {}.", t.format("%a %e %b, %H:%M").to_string().replace("  ", " ")), "Load older"),
+            Some(t) => (format!("Detections from the console back to {}.", t.format("%a %e %b, %H:%M").to_string().replace("  ", " ")), "Load Older"),
             None => ("These are all the detections the console has recordings of, for your alert rules.".into(), ""),
         }
     }

@@ -23,7 +23,7 @@ from, and it talks only to your console.
   open several in a row. Snooze, close windows, history, settings and quit are in it too.
   - Drag a camera up or down to change the order. It is used wherever cameras are listed.
   - Right-click a camera to snooze only its alerts (15 minutes, 1 hour, or until you resume
-    them; also in the right-click menu of its window), or to hide it from the panel. *Settings → Camera windows* lists hidden
+    them; also in the right-click menu of its window), or to hide it from the panel. *Settings → Camera Windows* lists hidden
     cameras, with a button to show them again. Their alerts still work as your rules say.
 - **One window per camera.** Every camera, however it was opened, has one borderless window
   of live, low-latency video (libmpv, hardware decoding).
@@ -37,14 +37,14 @@ from, and it talks only to your console.
   - Close a window while its alert is still going on, and it stays closed until the next alert.
   - At most five alert windows are open at once (the oldest gives way); windows you opened
     don't count.
-- **Where windows open**: pick a monitor and a corner (*Settings → Camera windows*). Windows
+- **Where windows open**: pick a monitor and a corner (*Settings → Camera Windows*). Windows
   stack away from the corner, upward from a bottom corner and downward from a top one, and a
   full column starts the next one toward the middle. They all open at the width you set.
   - While the chosen monitor is off or unplugged, windows open on the primary one. They go back
     when it returns, and your choice stays.
   - Drag a window anywhere to take it out of the stack: it stays where you put it, and the
     others slide over to close the gap. Closing a window closes its gap too.
-  - To put it back, use the *Back to stack* button (or right-click > *Back to stack*), or drag
+  - To put it back, use the *Back to Stack* button (or right-click > *Back to Stack*), or drag
     it next to the stack: the place it will take lights up, and it joins there when you let go.
     It comes back at the normal size. Dragging a window within the stack reorders it.
   - Opening a camera again puts it back at the end of the stack, at the normal size. A
@@ -78,7 +78,7 @@ from, and it talks only to your console.
   - The defaults are: doorbell ring → call; person, vehicle or animal → camera window.
 - **Quiet hours**: days and times at which alerts only go to the history. Doorbell rings can
   still ring.
-- **Settings are saved as you change them**; only the connection waits for *Save and connect*.
+- **Settings are saved as you change them**; only the connection waits for *Save and Connect*.
   A snooze goes on after a restart or an update.
 - **Doorbell calls**: the ring plays a repeating sound (yours or the built-in one) and shows
   **Answer** and **Decline** on the doorbell's window. If that window is already open, it
@@ -87,7 +87,7 @@ from, and it talks only to your console.
     cancellation.
   - You can choose an open mic or push-to-talk, and mute the mic or hang up at any time.
   - If the talking cannot start (no microphone, say), the window stays open with sound.
-  - A ring keeps ringing for 10 seconds by default (*Ring for* in *Doorbell and audio*);
+  - A ring keeps ringing for 10 seconds by default (*Ring For* in *Doorbell and Audio*);
     an unanswered ring is logged as missed.
 - **Alert history**: the last 200 alerts with a picture, grouped by day, filtered by camera
   or kind. Click one to play its recording (see *Recordings* below), or without a console
@@ -96,8 +96,8 @@ from, and it talks only to your console.
 - **Past detections from the console**: with the console account for recordings, the history
   also lists what the console detected while Porchlight was not running, for the cameras and
   alert types in your rules (an *ignore* rule leaves its detections out; schedules of other
-  rules do not matter). *Load older* goes further back. *Clear* hides the ones before it, and
-  *Show them* under the list brings the newest 100 back, and *Load older* the rest; nothing is
+  rules do not matter). *Load Older* goes further back. *Clear* hides the ones before it, and
+  *Show Them* under the list brings the newest 100 back, and *Load Older* the rest; nothing is
   deleted on the console.
   - The list and small pictures are saved on the PC (`past.json` and `past` in
     `%LocalAppData%\Porchlight`), so the history opens with them and only asks for what is new.
@@ -108,7 +108,7 @@ from, and it talks only to your console.
   two minutes), in a camera window with a time line. A small version plays at once, and the
   full quality takes over when it has loaded. Both stay in memory; no video is written to disk.
   - For older alerts the console may have only the small version left. Then that one plays.
-  - *Save clip* (the disk button, or right-click) writes it as an MP4 where you choose.
+  - *Save Clip* (the disk button, or right-click) writes it as an MP4 where you choose.
   - Keys: Space pauses, Left / Right skip 5 seconds, and the ones of the camera windows.
   - When there is no recording to be had, the camera opens live and says why.
 - **Appearance** (*Settings → Appearance*): follow the Windows theme (the default), or always
@@ -130,7 +130,7 @@ from, and it talks only to your console.
 
 1. **Create an API key in Protect.** In the Protect web app go to *Settings → Control Plane →
    Integrations* and create an API key. Copy it; Protect shows it only once.
-   (Older consoles without the Integration API: choose *Username and password* in Porchlight
+   (Older consoles without the Integration API: choose *Username and Password* in Porchlight
    and use a local Protect user. A view-only local user is enough for alerts and video.)
 2. **Turn on RTSP for each camera you want to see.** In Protect open the camera, then
    *Settings → Advanced → RTSP*, and turn on the high, medium and low streams.
@@ -156,7 +156,7 @@ from, and it talks only to your console.
      Protect itself reports, usually its LAN IP, then the address you entered. A host name
      behind a web proxy such as Cloudflare works for alerts, but video still needs the LAN or
      VPN address to be reachable.
-   - Press *Save and connect*. The tray icon's dot turns green when Porchlight is connected.
+   - Press *Save and Connect*. The tray icon's dot turns green when Porchlight is connected.
    - Windows 11 may tuck the tray icon away: open the ^ arrow next to the clock and drag the
      Porchlight icon onto the taskbar so it is always one click away.
    - On the first connection Porchlight remembers the console's certificate. If the
@@ -166,7 +166,7 @@ from, and it talks only to your console.
 6. Optional, for **recordings**: Protect's API keys cannot fetch recordings, so this needs a
    console account too. In UniFi OS add an admin with *local access only* (no two-step
    verification) and the *view-only* role for Protect. Enter its name and password under
-   *Settings → Connection → Recordings* and press *Save and connect*. Porchlight uses it for
+   *Settings → Connection → Recordings* and press *Save and Connect*. Porchlight uses it for
    recordings and past detections only. They come from the interface Protect's own web page uses, which is not
    documented, so a Protect update can break them; alerts and live video would go on.
 
@@ -175,7 +175,7 @@ from, and it talks only to your console.
 Porchlight talks to the console directly, so from outside your home it needs a VPN into your
 network (for example the UniFi Teleport or WireGuard VPN, or Tailscale).
 
-- Put the console's address as seen over the VPN in *Second address (VPN)*.
+- Put the console's address as seen over the VPN in *Second Address*.
 - Porchlight tries the LAN address first, then the VPN address.
 - When the connection drops, Porchlight reconnects with backoff. When the console refuses the
   username or password, it waits longer (1, 5, then 15 minutes), as too many tries lock the account.
@@ -189,7 +189,7 @@ Porchlight does not use UniFi's cloud relay.
 | Settings | `%AppData%\Porchlight\settings.json` (the API key and password are DPAPI-encrypted) |
 | Log, snapshots, update downloads | `%LocalAppData%\Porchlight` |
 
-*About → Export settings* writes a copy without the API key, password and pinned certificates.
+*About → Export Settings* writes a copy without the API key, password and pinned certificates.
 
 ## Updates
 
@@ -200,7 +200,7 @@ and every 6 hours. Before installing anything it checks three things:
 - its minisign signature, made with the release key whose public half is built into the app;
 - that the signed version is the version offered.
 
-*Check now* in *Settings → Updates* only looks for an update and shows what is new; *Update now*
+*Check Now* in *Settings → Updates* only looks for an update and shows what is new; *Update Now*
 installs it. With automatic updates, Porchlight installs one by itself when no alert window,
 call, menu, settings or history window is open. It then restarts, and if the new version does not start properly it puts the old one back and skips that version. In *Settings → Updates*
 choose automatic, notify only, or off, and stable or pre-release.

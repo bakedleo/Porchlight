@@ -208,7 +208,7 @@ component ScheduleEditor inherits VerticalLayout {
                     border-radius: 4px;
                     background: rm.has-hover ? Look.nav-hover : transparent;
                     accessible-role: button;
-                    accessible-label: "Remove this time";
+                    accessible-label: "Remove This Time";
                     accessible-action-default => { root.remove(i); }
                     Icon { text: "\u{E711}"; font-size: 12px; }
                     rm := TouchArea { clicked => { root.remove(i); } }
@@ -217,16 +217,16 @@ component ScheduleEditor inherits VerticalLayout {
             HorizontalLayout {
                 alignment: start;
                 spacing: 4px;
-                TimeBox { accessible-label: "From hour"; model: root.hours; current-index: r.start-h; selected(v) => { root.time(i, 0, v); } }
-                TimeBox { accessible-label: "From minute"; model: r.start-minutes; current-index: r.start-m; selected(v) => { root.time(i, 1, v); } }
+                TimeBox { accessible-label: "From Hour"; model: root.hours; current-index: r.start-h; selected(v) => { root.time(i, 0, v); } }
+                TimeBox { accessible-label: "From Minute"; model: r.start-minutes; current-index: r.start-m; selected(v) => { root.time(i, 1, v); } }
                 Text { text: "to"; color: Look.text; vertical-alignment: center; }
-                TimeBox { accessible-label: "To hour"; model: root.hours; current-index: r.end-h; selected(v) => { root.time(i, 2, v); } }
-                TimeBox { accessible-label: "To minute"; model: r.end-minutes; current-index: r.end-m; selected(v) => { root.time(i, 3, v); } }
+                TimeBox { accessible-label: "To Hour"; model: root.hours; current-index: r.end-h; selected(v) => { root.time(i, 2, v); } }
+                TimeBox { accessible-label: "To Minute"; model: r.end-minutes; current-index: r.end-m; selected(v) => { root.time(i, 3, v); } }
             }
             if r.note != "": Hint { text: r.note; }
         }
     }
-    HorizontalLayout { alignment: start; Button { text: root.rows.length == 0 ? "Set days and times" : "Add another time"; clicked => { root.add(); } } }
+    HorizontalLayout { alignment: start; Button { text: root.rows.length == 0 ? "Set Days and Times" : "Add Another Time"; clicked => { root.add(); } } }
 }
 
 // Takes a hotkey by pressing it. The app reads the keys itself (`pressed`), as Windows changes
@@ -464,9 +464,9 @@ export component SettingsWindow inherits Window {
                 NavItem { icon: "\u{E968}"; text: "Connection"; selected: root.page == 0; clicked => { root.page = 0; } }
                 NavItem { icon: "\u{E713}"; text: "General"; selected: root.page == 8; clicked => { root.page = 8; } }
                 NavItem { icon: "\u{E790}"; text: "Appearance"; selected: root.page == 3; clicked => { root.page = 3; } }
-                NavItem { icon: "\u{EA8F}"; text: "Alert rules"; selected: root.page == 1; clicked => { root.page = 1; } }
-                NavItem { icon: "\u{E737}"; text: "Camera windows"; selected: root.page == 2; clicked => { root.page = 2; } }
-                NavItem { icon: "\u{E717}"; text: "Doorbell and audio"; selected: root.page == 4; clicked => { root.page = 4; } }
+                NavItem { icon: "\u{EA8F}"; text: "Alert Rules"; selected: root.page == 1; clicked => { root.page = 1; } }
+                NavItem { icon: "\u{E737}"; text: "Camera Windows"; selected: root.page == 2; clicked => { root.page = 2; } }
+                NavItem { icon: "\u{E717}"; text: "Doorbell and Audio"; selected: root.page == 4; clicked => { root.page = 4; } }
                 NavItem { icon: "\u{E765}"; text: "Hotkeys"; selected: root.page == 5; clicked => { root.page = 5; } }
                 NavItem { icon: "\u{E895}"; text: "Updates"; selected: root.page == 6; clicked => { root.page = 6; } }
                 NavItem { icon: "\u{E946}"; text: "About"; selected: root.page == 7; clicked => { root.page = 7; } }
@@ -474,7 +474,7 @@ export component SettingsWindow inherits Window {
                 HorizontalLayout {
                     padding-left: 8px;
                     padding-right: 8px;
-                    Hint { text: root.page == 0 ? "The connection changes when you press Save and connect." : "Changes are saved as you make them."; color: Look.text-faint; }
+                    Hint { text: root.page == 0 ? "The connection changes when you press Save and Connect." : "Changes are saved as you make them."; color: Look.text-faint; }
                 }
             }
         }
@@ -508,7 +508,7 @@ export component SettingsWindow inherits Window {
                                 Text { text: "Welcome to Porchlight"; font-size: 18px; font-weight: 600; color: Look.text; }
                                 Text { text: "1.  Enter your UniFi console's address below (its LAN IP works best)."; color: Look.text; wrap: word-wrap; }
                                 Text { text: "2.  In Protect, open Settings > Control Plane > Integrations, create an API key, and paste it below."; color: Look.text; wrap: word-wrap; }
-                                Text { text: "3.  Click Save and connect. Porchlight then waits in the notification area: left-click its icon for your cameras. If you can't see the icon, open the ^ arrow next to the clock and drag it onto the taskbar."; color: Look.text; wrap: word-wrap; }
+                                Text { text: "3.  Click Save and Connect. Porchlight then waits in the notification area: left-click its icon for your cameras. If you can't see the icon, open the ^ arrow next to the clock and drag it onto the taskbar."; color: Look.text; wrap: word-wrap; }
                             }
                         }
                     }
@@ -525,34 +525,34 @@ export component SettingsWindow inherits Window {
                     Hint { text: "Porchlight talks straight to your UniFi console. Give its LAN address first and, for use away from home, the address it has over your VPN. They are tried in that order. Video always comes from the console directly."; }
                     SettingCard {
                         icon: "\u{E968}";
-                        title: "Console address";
+                        title: "Console Address";
                         description: "LAN address or name, e.g. 192.168.1.1";
                         control-width: 300px; fill: true;
                         LineEdit { text <=> root.address1; placeholder-text: "192.168.1.1"; }
                     }
                     SettingCard {
                         icon: "\u{E8AF}";
-                        title: "Second address";
+                        title: "Second Address";
                         description: "Optional, e.g. over your VPN";
                         control-width: 300px; fill: true;
                         LineEdit { text <=> root.address2; placeholder-text: "10.10.0.1"; }
                     }
                     SettingCard {
                         icon: "\u{E72E}";
-                        title: "Sign in with";
+                        title: "Sign In With";
                         description: root.auth-mode == 0 ? "Protect > Settings > Control Plane > Integrations > Create API key" : "A local Protect user; view-only is enough";
                         control-width: 300px; fill: true;
-                        ComboBox { model: ["API key (recommended)", "Username and password"]; current-index <=> root.auth-mode; }
+                        ComboBox { model: ["API Key (Recommended)", "Username and Password"]; current-index <=> root.auth-mode; }
                     }
                     if root.auth-mode == 0: SettingCard {
                         icon: "\u{E8D7}";
-                        title: "API key";
+                        title: "API Key";
                         description: root.api-key-saved ? "Saved and encrypted for your Windows account" : "Paste the key from Protect";
                         control-width: 300px; fill: true;
                         LineEdit { text <=> root.api-key; input-type: InputType.password; placeholder-text: root.api-key-saved ? "saved, type to replace" : "API key"; }
                     }
                     if root.auth-mode == 0: Rectangle { height: 10px; }
-                    if root.auth-mode == 0: SectionTitle { text: "Recordings (optional)"; }
+                    if root.auth-mode == 0: SectionTitle { text: "Recordings (Optional)"; }
                     if root.auth-mode == 0: Hint { text: "Playing the recording of a past alert needs a console account beside the API key. In UniFi OS, add an admin with local access only and the view-only role for Protect."; }
                     SettingCard {
                         icon: "\u{E77B}";
@@ -572,16 +572,16 @@ export component SettingsWindow inherits Window {
                     HorizontalLayout {
                         alignment: start;
                         spacing: 8px;
-                        Button { text: "Save and connect"; primary: true; clicked => { root.save-connection(); } }
+                        Button { text: "Save and Connect"; primary: true; clicked => { root.save-connection(); } }
                     }
                     Rectangle { height: 10px; }
                     SectionTitle { text: "Security"; }
                     SettingCard {
                         icon: "\u{E72E}";
-                        title: "Pinned certificates";
+                        title: "Pinned Certificates";
                         description: root.fingerprints;
                         control-width: 180px;
-                        Button { text: "Forget certificates"; clicked => { root.forget-pins(); } }
+                        Button { text: "Forget Certificates"; clicked => { root.forget-pins(); } }
                     }
                     Hint { text: "Cameras need RTSP turned on to be watched (in Protect: camera > Settings > Advanced). Porchlight never changes console or camera settings."; }
                 }
@@ -613,7 +613,7 @@ export component SettingsWindow inherits Window {
                     SectionTitle { text: "Snapshots"; }
                     SettingCard {
                         icon: "\u{E722}";
-                        title: "Save snapshots to";
+                        title: "Save Snapshots To";
                         description: root.snapshot-shown;
                         control-width: 200px;
                         HorizontalLayout {
@@ -624,10 +624,10 @@ export component SettingsWindow inherits Window {
                     }
                     Hint { text: "Take a snapshot with the camera button or S in any camera window. It is saved as a JPEG here and also copied to the clipboard."; }
                     Rectangle { height: 10px; }
-                    SectionTitle { text: "Quiet hours"; }
+                    SectionTitle { text: "Quiet Hours"; }
                     SettingCard {
                         icon: "\u{E708}";
-                        title: "Quiet hours";
+                        title: "Quiet Hours";
                         description: "Alerts are only written to the history: no popups, no sounds";
                         control-width: 120px;
                         Switch { checked <=> root.quiet-on; toggled => { root.save-general(); } }
@@ -657,7 +657,7 @@ export component SettingsWindow inherits Window {
                     }
                     if root.quiet-on: SettingCard {
                         icon: "\u{E717}";
-                        title: "Doorbell rings still ring";
+                        title: "Doorbell Rings Still Ring";
                         description: "A ring during quiet hours opens the call as usual";
                         control-width: 120px;
                         Switch { checked <=> root.quiet-doorbell; toggled => { root.save-general(); } }
@@ -672,7 +672,7 @@ export component SettingsWindow inherits Window {
                 VerticalLayout {
                     width: Look.window-width < 900px ? 200px : 270px;
                     spacing: 8px;
-                    PageTitle { text: "Alert rules"; }
+                    PageTitle { text: "Alert Rules"; }
                     Hint { text: "Checked from the top; the first rule that matches an alert decides what happens."; }
                     Card {
                         ListView {
@@ -730,7 +730,7 @@ export component SettingsWindow inherits Window {
                                 HorizontalLayout {
                                     spacing: 12px;
                                     LineEdit { text <=> root.r-name; placeholder-text: "Rule name"; edited => { root.save-rule(); } }
-                                    Switch { accessible-label: "Rule on"; checked <=> root.r-enabled; toggled => { root.save-rule(); } }
+                                    Switch { accessible-label: "Rule On"; checked <=> root.r-enabled; toggled => { root.save-rule(); } }
                                     Button { text: "Test"; clicked => { root.test-rule(); } }
                                 }
                             }
@@ -740,7 +740,7 @@ export component SettingsWindow inherits Window {
                                 padding: 16px;
                                 spacing: 6px;
                                 SectionTitle { text: "Cameras"; }
-                                CheckBox { text: "All cameras"; checked <=> root.r-all-cameras; toggled => { root.save-rule(); } }
+                                CheckBox { text: "All Cameras"; checked <=> root.r-all-cameras; toggled => { root.save-rule(); } }
                                 if !root.r-all-cameras: GridLayout {
                                     spacing: 2px;
                                     for c[i] in root.r-cameras: CheckBox { row: i / 2; col: mod(i, 2); text: c.label; checked: c.checked; toggled => { root.toggle-rule-camera(i); } }
@@ -751,7 +751,7 @@ export component SettingsWindow inherits Window {
                             VerticalLayout {
                                 padding: 16px;
                                 spacing: 6px;
-                                SectionTitle { text: "Alert types"; }
+                                SectionTitle { text: "Alert Types"; }
                                 GridLayout {
                                     spacing: 2px;
                                     for t[i] in root.r-types: CheckBox {
@@ -768,14 +768,14 @@ export component SettingsWindow inherits Window {
                             VerticalLayout {
                                 padding: 16px;
                                 spacing: 10px;
-                                SectionTitle { text: "What happens"; }
-                                FieldRow { label: "Action"; ComboBox { model: ["Open the camera window", "Doorbell call", "Notification only", "Ignore"]; current-index <=> root.r-action; selected => { root.save-rule(); } } }
-                                FieldRow { label: "Stay open (s)"; SpinBox { minimum: 1; maximum: 300; value <=> root.r-linger; edited => { root.save-rule(); } } }
+                                SectionTitle { text: "What Happens"; }
+                                FieldRow { label: "Action"; ComboBox { model: ["Open the Camera Window", "Doorbell Call", "Notification Only", "Ignore"]; current-index <=> root.r-action; selected => { root.save-rule(); } } }
+                                FieldRow { label: "Stay Open (s)"; SpinBox { minimum: 1; maximum: 300; value <=> root.r-linger; edited => { root.save-rule(); } } }
                                 Hint { text: "After the camera goes quiet: how long a window the alert opened stays, and how long the red alert bar stays on a window that was already open."; }
-                                FieldRow { label: "At most (s)"; SpinBox { minimum: 10; maximum: 3600; value <=> root.r-max; edited => { root.save-rule(); } } }
+                                FieldRow { label: "At Most (s)"; SpinBox { minimum: 10; maximum: 3600; value <=> root.r-max; edited => { root.save-rule(); } } }
                                 FieldRow { label: "Cooldown (s)"; SpinBox { minimum: 0; maximum: 3600; value <=> root.r-cooldown; edited => { root.save-rule(); } } }
                                 Hint { text: "After an alert window closes, the same camera opens no new window for this long."; }
-                                CheckBox { text: "Start with sound on"; checked <=> root.r-unmuted; toggled => { root.save-rule(); } }
+                                CheckBox { text: "Start with Sound On"; checked <=> root.r-unmuted; toggled => { root.save-rule(); } }
                                 FieldRow {
                                     label: "Chime";
                                     LineEdit { min-width: 60px; text <=> root.r-chime; placeholder-text: "none"; edited => { root.save-rule(); } }
@@ -818,33 +818,33 @@ export component SettingsWindow inherits Window {
                     padding-top: 20px;
                     spacing: 6px;
                     alignment: start;
-                    PageTitle { text: "Camera windows"; }
+                    PageTitle { text: "Camera Windows"; }
                     Hint { text: "Each camera has one window. Cameras you open yourself (tray panel, history, a notification) stay open until you close them. An alert opens its camera's window, which closes again after the alert; move, resize or pin it to keep it. An alert on a camera whose window is already open shows a light red bar along the bottom of that window."; }
                     Rectangle { height: 6px; }
                     SettingCard {
                         icon: "\u{E7F4}";
-                        title: "Open windows on";
+                        title: "Open Windows On";
                         description: "While it is off or unplugged, they open on the primary monitor";
                         control-width: 280px; fill: true;
                         ComboBox { model: root.monitors; current-index <=> root.monitor-index; selected => { root.save-popups(); } }
                     }
                     SettingCard {
                         icon: "\u{E8A9}";
-                        title: "Start in this corner";
+                        title: "Start in This Corner";
                         description: "From a bottom corner they stack upward, from a top corner downward. A full column starts the next one toward the middle.";
                         control-width: 200px; fill: true;
-                        ComboBox { model: ["Top left", "Top right", "Bottom left", "Bottom right"]; current-index <=> root.corner-index; selected => { root.save-popups(); } }
+                        ComboBox { model: ["Top Left", "Top Right", "Bottom Left", "Bottom Right"]; current-index <=> root.corner-index; selected => { root.save-popups(); } }
                     }
                     SettingCard {
                         icon: "\u{E740}";
-                        title: "Window width";
+                        title: "Window Width";
                         description: "In pixels. Doorbells open narrower and taller. A window you resize keeps its size until you close it.";
                         control-width: 180px; fill: true;
                         SpinBox { minimum: 240; maximum: 1600; value <=> root.popup-width; edited => { root.save-popups(); } }
                     }
                     SettingCard {
                         icon: "\u{E767}";
-                        title: "Chime when an alert opens a window";
+                        title: "Chime When an Alert Opens a Window";
                         description: "A rule's own chime takes priority";
                         control-width: 120px;
                         Switch { checked <=> root.popup-chime; toggled => { root.save-popups(); } }
@@ -853,7 +853,7 @@ export component SettingsWindow inherits Window {
                     Hint { text: "At most five alert windows are open at once (the oldest gives way); windows you opened don't count. Drag a window anywhere to take it out of the stack: it stays where you put it, and the others close the gap. Closing a window closes its gap too; opening it again puts it back at the end of the stack."; }
                     Hint { text: "In a window: drag an edge to resize, scroll to zoom, double-click for full screen (it switches to High quality), right-click for more. The quality button steps through High, Medium and Low."; }
                     Rectangle { height: 10px; }
-                    SectionTitle { text: "Cameras in the tray panel"; }
+                    SectionTitle { text: "Cameras in the Tray Panel"; }
                     Hint { text: "In the panel, drag a camera to move it, or right-click it to hide it. The order is used wherever cameras are listed. Hidden cameras still alert as your rules say."; }
                     for h[i] in root.hidden-cameras: SettingCard {
                         icon: "\u{ED1A}";
@@ -886,14 +886,14 @@ export component SettingsWindow inherits Window {
                     }
                     SettingCard {
                         icon: "\u{E790}";
-                        title: "Match color scheme to icon";
+                        title: "Match Color Scheme to Icon";
                         description: "Picking an icon picks its colors too";
                         control-width: 120px;
                         Switch { checked <=> root.match-icon; toggled => { root.save-appearance(); } }
                     }
                     if !root.match-icon: SettingCard {
                         icon: "\u{E771}";
-                        title: "Color scheme";
+                        title: "Color Scheme";
                         description: root.scheme-index == 0 ? "Neutral greys with your Windows accent color" : "The colors of the " + root.scheme-names[root.scheme-index] + " icon";
                         control-width: 200px; fill: true;
                         ComboBox { model: root.scheme-names; current-index <=> root.scheme-index; selected => { root.save-appearance(); } }
@@ -972,13 +972,13 @@ export component SettingsWindow inherits Window {
                     padding-top: 20px;
                     spacing: 6px;
                     alignment: start;
-                    PageTitle { text: "Doorbell and audio"; }
+                    PageTitle { text: "Doorbell and Audio"; }
                     Hint { text: "A ring opens the doorbell's window as a call (or turns its open window into one) when the Doorbell rule is on. Answer starts two-way talk through the doorbell's speaker."; }
                     Rectangle { height: 6px; }
                     SectionTitle { text: "Ring"; }
                     SettingCard {
                         icon: "\u{EA8F}";
-                        title: "Ring sound";
+                        title: "Ring Sound";
                         description: root.ring-sound == "" ? "Built-in chime" : root.ring-sound;
                         control-width: 200px;
                         HorizontalLayout {
@@ -989,7 +989,7 @@ export component SettingsWindow inherits Window {
                     }
                     SettingCard {
                         icon: "\u{E767}";
-                        title: "Ring volume";
+                        title: "Ring Volume";
                         control-width: 260px; fill: true;
                         HorizontalLayout {
                             spacing: 10px;
@@ -999,20 +999,20 @@ export component SettingsWindow inherits Window {
                     }
                     SettingCard {
                         icon: "\u{E8EE}";
-                        title: "Repeat the ring until answered";
+                        title: "Repeat the Ring Until Answered";
                         control-width: 120px;
                         Switch { checked <=> root.ring-repeat; toggled => { root.save-doorbell(); } }
                     }
                     SettingCard {
                         icon: "\u{E916}";
-                        title: "Ring for";
+                        title: "Ring For";
                         description: "Seconds before an unanswered ring stops";
                         control-width: 160px; fill: true;
                         SpinBox { minimum: 5; maximum: 120; value <=> root.ring-timeout; edited => { root.save-doorbell(); } }
                     }
                     SettingCard {
                         icon: "\u{E7C4}";
-                        title: "Bring the ringing window to the front";
+                        title: "Bring the Ringing Window to the Front";
                         control-width: 120px;
                         Switch { checked <=> root.bring-to-front; toggled => { root.save-doorbell(); } }
                     }
@@ -1033,21 +1033,21 @@ export component SettingsWindow inherits Window {
                     }
                     SettingCard {
                         icon: "\u{E8BD}";
-                        title: "Talk mode";
+                        title: "Talk Mode";
                         description: root.talk-mode == 0 ? "Your mic is live while the call is open" : "Hold the Talk button (or Space) to speak";
                         control-width: 300px; fill: true;
-                        ComboBox { model: ["Open mic (echo cancelling)", "Push to talk"]; current-index <=> root.talk-mode; selected => { root.save-doorbell(); } }
+                        ComboBox { model: ["Open Mic (Echo Cancelling)", "Push to Talk"]; current-index <=> root.talk-mode; selected => { root.save-doorbell(); } }
                     }
                     SettingCard {
                         icon: "\u{E778}";
-                        title: "Close the window when I hang up";
+                        title: "Close the Window When I Hang Up";
                         description: "Only a window the ring opened; windows you opened stay";
                         control-width: 120px;
                         Switch { checked <=> root.close-on-hangup; toggled => { root.save-doorbell(); } }
                     }
                     SettingCard {
                         icon: "\u{E720}";
-                        title: "Test the microphone";
+                        title: "Test the Microphone";
                         description: "Speak and watch the level";
                         control-width: 330px;
                         HorizontalLayout {
@@ -1084,13 +1084,13 @@ export component SettingsWindow inherits Window {
                     PageTitle { text: "Hotkeys"; }
                     Hint { text: "Work from any app. Click a box and press the keys you want, such as Ctrl+Alt+D. Esc leaves it as it was."; }
                     Rectangle { height: 6px; }
-                    SettingCard { icon: "\u{E894}"; title: "Close alert windows"; control-width: 280px; fill: true; HotkeyBox { label: "Close alert windows"; keys: root.hk-dismiss; listening(on) => { root.hotkey-listening(on); } pressed => { return root.hotkey-pressed(0); } off => { root.hotkey-off(0); } } }
-                    SettingCard { icon: "\u{E708}"; title: "Snooze or resume alerts"; control-width: 280px; fill: true; HotkeyBox { label: "Snooze or resume alerts"; keys: root.hk-snooze; listening(on) => { root.hotkey-listening(on); } pressed => { return root.hotkey-pressed(1); } off => { root.hotkey-off(1); } } }
-                    SettingCard { icon: "\u{E717}"; title: "Answer or hang up the doorbell"; control-width: 280px; fill: true; HotkeyBox { label: "Answer or hang up the doorbell"; keys: root.hk-answer; listening(on) => { root.hotkey-listening(on); } pressed => { return root.hotkey-pressed(2); } off => { root.hotkey-off(2); } } }
+                    SettingCard { icon: "\u{E894}"; title: "Close Alert Windows"; control-width: 280px; fill: true; HotkeyBox { label: "Close Alert Windows"; keys: root.hk-dismiss; listening(on) => { root.hotkey-listening(on); } pressed => { return root.hotkey-pressed(0); } off => { root.hotkey-off(0); } } }
+                    SettingCard { icon: "\u{E708}"; title: "Snooze or Resume Alerts"; control-width: 280px; fill: true; HotkeyBox { label: "Snooze or Resume Alerts"; keys: root.hk-snooze; listening(on) => { root.hotkey-listening(on); } pressed => { return root.hotkey-pressed(1); } off => { root.hotkey-off(1); } } }
+                    SettingCard { icon: "\u{E717}"; title: "Answer or Hang Up the Doorbell"; control-width: 280px; fill: true; HotkeyBox { label: "Answer or Hang Up the Doorbell"; keys: root.hk-answer; listening(on) => { root.hotkey-listening(on); } pressed => { return root.hotkey-pressed(2); } off => { root.hotkey-off(2); } } }
                     Rectangle { height: 4px; }
                     Text { text: root.hk-status; wrap: word-wrap; color: Look.text-dim; }
                     Rectangle { height: 10px; }
-                    SectionTitle { text: "In a camera window"; }
+                    SectionTitle { text: "In a Camera Window"; }
                     Card {
                         GridLayout {
                             padding: 16px;
@@ -1133,7 +1133,7 @@ export component SettingsWindow inherits Window {
                                 horizontal-stretch: 1;
                                 alignment: center;
                                 spacing: 2px;
-                                Text { text: root.update-ready ? "An update is available" : "Porchlight " + root.version; color: Look.text; font-size: 16px; font-weight: 600; }
+                                Text { text: root.update-ready ? "An Update Is Available" : "Porchlight " + root.version; color: Look.text; font-size: 16px; font-weight: 600; }
                                 Text { text: root.update-status; wrap: word-wrap; color: Look.text-dim; }
                             }
                             VerticalLayout {
@@ -1141,8 +1141,8 @@ export component SettingsWindow inherits Window {
                                 alignment: center;
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    if root.update-ready: Button { text: "Update now"; primary: true; enabled: !root.update-busy; clicked => { root.install-update(); } }
-                                    Button { text: "Check now"; enabled: !root.update-busy; clicked => { root.check-updates(); } }
+                                    if root.update-ready: Button { text: "Update Now"; primary: true; enabled: !root.update-busy; clicked => { root.install-update(); } }
+                                    Button { text: "Check Now"; enabled: !root.update-busy; clicked => { root.check-updates(); } }
                                 }
                             }
                         }
@@ -1151,24 +1151,24 @@ export component SettingsWindow inherits Window {
                         VerticalLayout {
                             padding: 18px;
                             spacing: 8px;
-                            Text { text: "What's new"; color: Look.text; font-weight: 600; }
+                            Text { text: "What's New"; color: Look.text; font-weight: 600; }
                             Text { text: root.update-notes; color: Look.text-dim; wrap: word-wrap; }
                         }
                     }
                     Rectangle { height: 6px; }
                     SettingCard {
                         icon: "\u{E896}";
-                        title: "Install updates";
+                        title: "Install Updates";
                         description: "Checked at start and every 6 hours";
                         control-width: 220px; fill: true;
-                        ComboBox { model: ["Automatically", "Ask me first", "Never check"]; current-index <=> root.update-mode; selected => { root.save-updates(); } }
+                        ComboBox { model: ["Automatically", "Ask Me First", "Never Check"]; current-index <=> root.update-mode; selected => { root.save-updates(); } }
                     }
                     SettingCard {
                         icon: "\u{E9D9}";
                         title: "Channel";
                         description: "Pre-releases get new features first";
                         control-width: 220px; fill: true;
-                        ComboBox { model: ["Stable releases", "Pre-releases too"]; current-index <=> root.update-channel; selected => { root.save-updates(); } }
+                        ComboBox { model: ["Stable Releases", "Pre-Releases Too"]; current-index <=> root.update-channel; selected => { root.save-updates(); } }
                     }
                     Hint { text: "Updates come from git.szehner.com. Every download is checked against its SHA-256 and the Porchlight release signature before it is installed."; }
                 }
@@ -1205,14 +1205,14 @@ export component SettingsWindow inherits Window {
                     Rectangle { height: 6px; }
                     SettingCard {
                         icon: "\u{EDE1}";
-                        title: "Export settings";
+                        title: "Export Settings";
                         description: "Move settings to another PC. The API key and password are not exported.";
                         control-width: 120px;
                         Button { text: "Export"; clicked => { root.export-settings(); } }
                     }
                     SettingCard {
                         icon: "\u{E8B5}";
-                        title: "Import settings";
+                        title: "Import Settings";
                         description: "Your saved API key and password are kept";
                         control-width: 120px;
                         Button { text: "Import"; clicked => { root.import-settings(); } }
@@ -1222,7 +1222,7 @@ export component SettingsWindow inherits Window {
                         title: "Logs";
                         description: "Useful when something does not work. They never contain your key or password.";
                         control-width: 120px;
-                        Button { text: "Open folder"; clicked => { root.open-log-folder(); } }
+                        Button { text: "Open Folder"; clicked => { root.open-log-folder(); } }
                     }
                     Text { text: root.about-status; wrap: word-wrap; color: Look.text; }
                 }
@@ -1232,7 +1232,7 @@ export component SettingsWindow inherits Window {
 }
 
 export component HistoryWindow inherits Window {
-    title: "Porchlight - Alert history";
+    title: "Porchlight - Alert History";
     preferred-width: 720px;
     preferred-height: 640px;
     min-width: 520px;
@@ -1262,14 +1262,14 @@ export component HistoryWindow inherits Window {
         spacing: 10px;
         HorizontalLayout {
             spacing: 10px;
-            Text { text: "Alert history"; font-size: 24px; font-weight: 600; color: Look.text; vertical-alignment: center; }
+            Text { text: "Alert History"; font-size: 24px; font-weight: 600; color: Look.text; vertical-alignment: center; }
             Rectangle {}
             VerticalLayout { alignment: center; Button { text: "Clear"; enabled: root.total > 0; clicked => { root.clear(); } } }
         }
         HorizontalLayout {
             spacing: 10px;
             ComboBox { model: root.camera-filters; current-index <=> root.camera-filter; selected => { root.filter-changed(); } }
-            ComboBox { model: ["All alerts", "People", "Vehicles", "Animals", "Packages", "Doorbell", "Motion", "Sounds and alarms"]; current-index <=> root.kind-filter; selected => { root.filter-changed(); } }
+            ComboBox { model: ["All Alerts", "People", "Vehicles", "Animals", "Packages", "Doorbell", "Motion", "Sounds and Alarms"]; current-index <=> root.kind-filter; selected => { root.filter-changed(); } }
             Rectangle {}
             Text { text: root.rows.length == root.total ? (root.total == 1 ? "1 alert" : root.total + " alerts") : root.rows.length + " of " + root.total; color: Look.text-dim; vertical-alignment: center; }
         }

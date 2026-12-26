@@ -48,12 +48,12 @@ const ROUND_MS: u64 = 90_000;
 
 const CAMS: &[(&str, &str, bool)] = &[
     ("drive", "Driveway", false),
-    ("yard", "Back yard", false),
+    ("yard", "Back Yard", false),
     ("garage", "Garage", false),
-    ("side", "Side gate", false),
+    ("side", "Side Gate", false),
     ("porch", "Porch", false),
     ("shed", "Shed", false),
-    ("door", "Front door", true),
+    ("door", "Front Door", true),
 ];
 
 impl Demo {

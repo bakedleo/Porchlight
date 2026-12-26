@@ -416,7 +416,7 @@ if ($Old) {
             $t = [Diagnostics.Stopwatch]::StartNew()
             $snap = { Start-Sleep -Milliseconds 700; (PorchWins | Sort-Object Title | ForEach-Object { "$($_.Title) $($_.Rect)" }) -join "; " }
             [void](Wait-For { @(PorchWins).Count -eq 5 } 20)
-            $ids = @(foreach ($n in "Back yard", "Driveway", "Front door", "Garage", "Porch") { (PorchWins | Where-Object Title -eq $n).H })
+            $ids = @(foreach ($n in "Back Yard", "Driveway", "Front Door", "Garage", "Porch") { (PorchWins | Where-Object Title -eq $n).H })
             $seen += "opened: " + (& $snap)
             $w = Win $ids[0]; Press $ids[0] ($w.X + 2) ($w.Y + 135); try { Glide ($w.X - 118) ($w.Y + 135) } finally { Release }; $seen += "resized: " + (& $snap)
             Close-Win $ids[1]; $seen += "closed: " + (& $snap)

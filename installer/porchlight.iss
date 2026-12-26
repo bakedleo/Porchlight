@@ -46,9 +46,20 @@ CloseApplications=force
 RestartApplications=no
 LicenseFile={#SrcDir}\LICENSE
 
+[Messages]
+; Inno Setup's own choices and headings, in title case like the app.
+LicenseAccepted=I &Accept the Agreement
+LicenseNotAccepted=I &Do Not Accept the Agreement
+ReadyMemoDir=Destination Location:
+ReadyMemoTasks=Additional Tasks:
+CloseApplications=&Automatically Close the Applications
+DontCloseApplications=&Do Not Close the Applications
+YesRadio=&Yes, Restart the Computer Now
+NoRadio=&No, I Will Restart the Computer Later
+
 [Tasks]
-Name: "startup"; Description: "Start Porchlight when Windows starts"; GroupDescription: "Options:"
-Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Options:"; Flags: unchecked
+Name: "startup"; Description: "Start Porchlight When Windows Starts"; GroupDescription: "Options:"
+Name: "desktopicon"; Description: "Create a Desktop Shortcut"; GroupDescription: "Options:"; Flags: unchecked
 
 [Files]
 Source: "{#SrcDir}\Porchlight.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -57,7 +68,7 @@ Source: "{#SrcDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SrcDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{userprograms}\Porchlight"; Filename: "{app}\Porchlight.exe"; Comment: "UniFi Protect alerts"
+Name: "{userprograms}\Porchlight"; Filename: "{app}\Porchlight.exe"; Comment: "UniFi Protect Alerts"
 Name: "{userdesktop}\Porchlight"; Filename: "{app}\Porchlight.exe"; Tasks: desktopicon
 
 [Registry]
@@ -65,7 +76,7 @@ Name: "{userdesktop}\Porchlight"; Filename: "{app}\Porchlight.exe"; Tasks: deskt
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Porchlight"; ValueData: """{app}\Porchlight.exe"" --autostart"; Tasks: startup; Flags: uninsdeletevalue
 
 [Run]
-Filename: "{app}\Porchlight.exe"; Description: "Start Porchlight now"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Porchlight.exe"; Description: "Start Porchlight Now"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/IM Porchlight.exe /F"; Flags: runhidden; RunOnceId: "StopPorchlight"

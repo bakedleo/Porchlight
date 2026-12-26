@@ -160,7 +160,7 @@ fn main() {
         slint::Timer::single_shot(std::time::Duration::from_millis(300), move || push(Cmd::Menu(if settings_page > 0 { 500 + settings_page } else { 22 })));
     }
     if demo {
-        slint::Timer::single_shot(std::time::Duration::from_millis(500), || app::tray::notify("Porchlight demo", "Test cameras and a scripted run of alerts. Nothing is sent anywhere."));
+        slint::Timer::single_shot(std::time::Duration::from_millis(500), || app::tray::notify("Porchlight Demo", "Test cameras and a scripted run of alerts. Nothing is sent anywhere."));
     }
 
     run_script(&script);
