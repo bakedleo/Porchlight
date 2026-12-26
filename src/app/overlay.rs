@@ -205,7 +205,9 @@ impl Scene {
 
     /// A filled pill with an icon and a label (Answer, Hang up). `color`: None for a neutral one,
     /// else its colour and the text colour on it.
-    pub fn pill_button(&mut self, btn: Btn, r: RECT, glyph: &str, label: &str, color: Option<(u32, u32)>, st: BtnState) {
+    /// `k` shrinks what is on it (1: full size); glyph or label may be empty.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pill_button(&mut self, btn: Btn, r: RECT, glyph: &str, label: &str, color: Option<(u32, u32)>, st: BtnState, k: f32) {
         let h = r.bottom - r.top;
         let ch = chrome();
         let (face, opacity, fg) = match color {
@@ -216,15 +218,15 @@ impl Scene {
             }
         };
         self.fill(r, h, face, opacity);
-        let font = Font::text(h as f32 * 0.38, 600);
-        let icon = Font::icon(h as f32 * 0.38);
-        let tw = measure(label, font);
-        let iw = if glyph.is_empty() { 0 } else { measure(glyph, icon) + (h as f32 * 0.22) as i32 };
+        let (font, icon) = pill_fonts(h, k);
+        let (iw, tw) = pill_content(h, glyph, label, k);
         let x = (r.left + r.right) / 2 - (tw + iw) / 2;
         if !glyph.is_empty() {
             self.text(rect(x, r.top, x + iw, r.bottom), glyph, icon, fg, 1.0, Align::Left, false);
         }
-        self.text(rect(x + iw, r.top, x + iw + tw + 2, r.bottom), label, font, fg, 1.0, Align::Left, false);
+        if !label.is_empty() {
+            self.text(rect(x + iw, r.top, x + iw + tw + 2, r.bottom), label, font, fg, 1.0, Align::Left, false);
+        }
         self.hits.push((btn, r));
     }
 
@@ -467,6 +469,21 @@ pub fn font_handle(f: Font) -> HFONT {
 }
 
 /// Width of `text` in `font`, in pixels (cached).
+fn pill_fonts(h: i32, k: f32) -> (Font, Font) {
+    let px = h as f32 * 0.38 * k;
+    (Font::text(px, 600), Font::icon(px))
+}
+
+/// The widths of the glyph (with the space after it) and the label of a pill button `h` high.
+pub fn pill_content(h: i32, glyph: &str, label: &str, k: f32) -> (i32, i32) {
+    let (font, icon) = pill_fonts(h, k);
+    let space = if label.is_empty() { 0 } else { (h as f32 * 0.22 * k) as i32 };
+    // GDI rounds small letters up, by a quarter at worst; the video overlay draws them unrounded.
+    // Measured large and scaled down, the text sits in the middle.
+    let drawn = |t: &str, f: Font| if t.is_empty() { 0 } else { (measure(t, Font { px: f.px * 16, ..f }) as f32 / 16.0).ceil() as i32 };
+    (if glyph.is_empty() { 0 } else { drawn(glyph, icon) + space }, drawn(label, font))
+}
+
 pub fn measure(text: &str, font: Font) -> i32 {
     thread_local!(static CACHE: RefCell<HashMap<(String, Font), i32>> = RefCell::new(HashMap::new()));
     if let Some(w) = CACHE.with(|c| c.borrow().get(&(text.to_string(), font)).copied()) {

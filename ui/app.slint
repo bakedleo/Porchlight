@@ -132,7 +132,8 @@ component Card inherits Rectangle {
 
 component FieldRow inherits HorizontalLayout {
     in property <string> label;
-    in property <length> label-width: Look.window-width < 900px ? 110px : 150px;
+    // (leaves room for the longest choice, "Open the Camera Window", beside it)
+    in property <length> label-width: Look.window-width < 900px ? 78px : 110px;
     spacing: 10px;
     Text { text: root.label; width: root.label-width; vertical-alignment: center; color: Look.text; }
 }

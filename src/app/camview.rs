@@ -11,7 +11,7 @@ use crate::app::sys::{mono_ms, wide};
 use crate::app::ui_queue::{push, Cmd};
 use porchlight::core::clip::{clock, ClipData};
 use porchlight::core::hold::Hold;
-use porchlight::core::layout::{fit_by_priority, keep_aspect, Edge};
+use porchlight::core::layout::{fit_by_priority, fit_pills, keep_aspect, Edge, PillStyle};
 use porchlight::core::lifecycle::PopupLife;
 use porchlight::core::model::AlertType;
 use porchlight::core::placement::Rect;
@@ -359,25 +359,60 @@ impl View {
         match &self.call {
             Some(CallState::Ringing { .. }) => {
                 let ph = sc.px(44.0);
-                let pw = sc.px(150.0).min((w - 2 * pad - gap) / 2);
                 let y = h - pad - ph;
-                let x = w / 2 - pw - gap / 2;
-                sc.pill_button(Btn::Answer, rect(x, y, x + pw, y + ph), glyph::PHONE, "Answer", Some((GREEN, WHITE)), self.st(Btn::Answer));
-                sc.pill_button(Btn::Ignore, rect(x + pw + gap, y, x + 2 * pw + gap, y + ph), glyph::HANG_UP, "Decline", Some((RED, WHITE)), self.st(Btn::Ignore));
+                let pills = [(Btn::Answer, glyph::PHONE, "Answer", GREEN), (Btn::Ignore, glyph::HANG_UP, "Decline", RED)];
+                let shown = |g: &'static str, label: &'static str, style: PillStyle| match style {
+                    PillStyle::Full => (g, label),
+                    PillStyle::Text => ("", label),
+                    PillStyle::Short => (g, ""),
+                };
+                let (style, k, widths) = fit_pills(w - 2 * pad - gap, sc.px(150.0), sc.px(9.0), |style, k| {
+                    pills
+                        .iter()
+                        .map(|&(_, g, label, _)| {
+                            let (g, label) = shown(g, label, style);
+                            let (iw, tw) = overlay::pill_content(ph, g, label, k);
+                            iw + tw
+                        })
+                        .collect()
+                });
+                let mut x = (w - widths.iter().sum::<i32>() - gap) / 2;
+                for ((b, g, label, c), pw) in pills.into_iter().zip(widths) {
+                    let (g, label) = shown(g, label, style);
+                    sc.pill_button(b, rect(x, y, x + pw, y + ph), g, label, Some((c, WHITE)), self.st(b), k);
+                    x += pw + gap;
+                }
             }
             Some(CallState::InCall { mic_muted, push_to_talk, .. }) => {
                 let ph = sc.px(40.0);
                 let y = h - pad - ph;
                 let ch = overlay::chrome();
-                let mut pills: Vec<(Btn, &str, &str, Option<(u32, u32)>)> = vec![(Btn::MuteMic, if *mic_muted { glyph::MIC_OFF } else { glyph::MIC }, if *mic_muted { "Unmute" } else { "Mute" }, if *mic_muted { Some((ch.accent, ch.on_accent)) } else { None })];
+                let mut pills: Vec<(Btn, &'static str, &'static str, Option<(u32, u32)>)> = vec![(Btn::MuteMic, if *mic_muted { glyph::MIC_OFF } else { glyph::MIC }, if *mic_muted { "Unmute" } else { "Mute" }, if *mic_muted { Some((ch.accent, ch.on_accent)) } else { None })];
                 if *push_to_talk {
                     pills.push((Btn::Talk, glyph::MIC, "Hold to Talk", if self.st(Btn::Talk).on { Some((GREEN, WHITE)) } else { None }));
                 }
                 pills.push((Btn::HangUp, glyph::HANG_UP, "Hang Up", Some((RED, WHITE))));
                 let meter_w = if w > sc.px(380.0) { sc.px(96.0) } else { 0 };
+                // what a button shows in each style: (glyph, label)
+                let shown = |b: Btn, g: &'static str, label: &'static str, style: PillStyle| match style {
+                    PillStyle::Full => (g, label),
+                    PillStyle::Text => ("", label),
+                    PillStyle::Short if b == Btn::Talk => ("", label),
+                    PillStyle::Short => (g, ""),
+                };
                 let n = pills.len() as i32;
-                let pw = sc.px(130.0).min((w - 2 * pad - meter_w - (n - 1) * gap) / n);
-                let total = n * pw + (n - 1) * gap;
+                let (style, k, widths) = fit_pills(w - 2 * pad - meter_w - (n - 1) * gap, sc.px(130.0), sc.px(9.0), |style, k| {
+                    pills
+                        .iter()
+                        .map(|&(b, g, label, _)| {
+                            // (room for "Unmute" also while it says "Mute": the row stays put when pressed)
+                            let (g, label) = shown(b, g, if b == Btn::MuteMic { "Unmute" } else { label }, style);
+                            let (iw, tw) = overlay::pill_content(ph, g, label, k);
+                            iw + tw
+                        })
+                        .collect()
+                });
+                let total = widths.iter().sum::<i32>() + (n - 1) * gap;
                 let mut x = (w - total + meter_w) / 2;
                 if meter_w > 0 {
                     // mic level
@@ -394,8 +429,9 @@ impl View {
                         sc.fill(rect(l, bottom - bh, l + bw, bottom), sc.px(2.0), if i < lit { overlay::GREEN_LIGHT } else { WHITE }, if i < lit { 1.0 } else { 0.25 });
                     }
                 }
-                for (b, g, label, c) in pills {
-                    sc.pill_button(b, rect(x, y, x + pw, y + ph), g, label, c, self.st(b));
+                for ((b, g, label, c), pw) in pills.into_iter().zip(widths) {
+                    let (g, label) = shown(b, g, label, style);
+                    sc.pill_button(b, rect(x, y, x + pw, y + ph), g, label, c, self.st(b), k);
                     x += pw + gap;
                 }
             }

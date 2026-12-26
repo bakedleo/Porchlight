@@ -108,6 +108,43 @@ pub fn flyout_rect(icon: Rect, work: Rect, w: i32, h: i32, margin: i32) -> Rect 
     }
 }
 
+/// What a row of buttons shows, from most to least.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PillStyle {
+    /// Glyph and label.
+    Full,
+    /// Labels only.
+    Text,
+    /// Only glyphs where a glyph says enough.
+    Short,
+}
+
+/// Fits a row of buttons into `avail` pixels (the gaps already taken off). `contents` gives the
+/// width of what each button shows in a style and at a text size (1: full); `side` is the space
+/// wanted on each side of it. Equal widths of up to `most` when that is enough for all; otherwise
+/// each button is as wide as its own text needs, and only then does the row show less.
+pub fn fit_pills(avail: i32, most: i32, side: i32, contents: impl Fn(PillStyle, f32) -> Vec<i32>) -> (PillStyle, f32, Vec<i32>) {
+    use PillStyle::*;
+    const STEPS: [(PillStyle, f32); 9] = [(Full, 1.0), (Full, 0.92), (Text, 1.0), (Text, 0.92), (Text, 0.85), (Short, 1.0), (Short, 0.92), (Short, 0.85), (Short, 0.75)];
+    for (style, k) in STEPS {
+        let need: Vec<i32> = contents(style, k).iter().map(|c| c + 2 * (side as f32 * k).round() as i32).collect();
+        let n = need.len().max(1) as i32;
+        let equal = most.min(avail / n);
+        if need.iter().all(|&w| w <= equal) {
+            return (style, k, vec![equal; need.len()]);
+        }
+        let sum: i32 = need.iter().sum();
+        if sum <= avail {
+            let more = (avail - sum) / n;
+            return (style, k, need.iter().map(|&w| w.max((w + more).min(most))).collect());
+        }
+    }
+    // not even that fits (a window far narrower than Settings allows): share what there is
+    let (style, k) = STEPS[STEPS.len() - 1];
+    let n = contents(style, k).len();
+    (style, k, vec![(avail / n.max(1) as i32).max(1); n])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,5 +193,45 @@ mod tests {
         // too tall for the screen: shrinks
         let r = flyout_rect(icon, work, 360, 5000, 12);
         assert_eq!((r.y, r.h), (12, 1008));
+    }
+
+    /// Widths like those of the call buttons: glyph with space 23, then Unmute, Hold to Talk, Hang Up.
+    fn call(style: PillStyle, k: f32, talk: bool) -> Vec<i32> {
+        [(64, false), (91, true), (70, false)]
+            .iter()
+            .filter(|b| talk || !b.1)
+            .map(|&(text, is_talk)| match style {
+                PillStyle::Full => 23 + text,
+                PillStyle::Short if !is_talk => 15,
+                _ => text,
+            })
+            .map(|w| (w as f32 * k).ceil() as i32)
+            .collect()
+    }
+
+    #[test]
+    fn pills_always_hold_their_text() {
+        for talk in [false, true] {
+            let gaps = if talk { 12 } else { 6 };
+            for w in 200..700 {
+                let avail = w - 20 - gaps;
+                let (style, k, widths) = fit_pills(avail, 130, 9, |s, k| call(s, k, talk));
+                assert!(widths.iter().sum::<i32>() <= avail, "{w}: {widths:?}");
+                for (c, p) in call(style, k, talk).iter().zip(&widths) {
+                    assert!(c + 12 <= *p, "{w} {style:?} {k}: {c} in {p}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pills_show_less_only_when_they_must() {
+        // room for all: equal buttons, as before
+        assert_eq!(fit_pills(400, 130, 9, |s, k| call(s, k, false)), (PillStyle::Full, 1.0, vec![130, 130]));
+        // the doorbell window as it opens (297 wide): labels stay
+        assert_eq!(fit_pills(271, 130, 9, |s, k| call(s, k, false)), (PillStyle::Full, 1.0, vec![130, 130]));
+        assert_eq!(fit_pills(265, 130, 9, |s, k| call(s, k, true)).0, PillStyle::Text);
+        // the narrowest window: "Hold to Talk" is still written out
+        assert_eq!(fit_pills(168, 130, 9, |s, k| call(s, k, true)).0, PillStyle::Short);
     }
 }
