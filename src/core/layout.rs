@@ -85,19 +85,19 @@ pub fn keep_aspect(edge: Edge, r: Rect, aspect: f64, min_w: i32) -> Rect {
 }
 
 /// Where a tray flyout of w x h goes, next to the tray icon `icon`, inside `work` (the work
-/// area of the icon's monitor), `margin` from the taskbar and screen edges.
+/// area of the icon's monitor), `margin` from the taskbar and screen edges. Above or below a
+/// taskbar it is always at the right edge, wherever the icon is, as in Windowsill and Tapline.
 pub fn flyout_rect(icon: Rect, work: Rect, w: i32, h: i32, margin: i32) -> Rect {
     let w = w.min(work.w - 2 * margin);
     let h = h.min(work.h - 2 * margin);
     let cx = icon.x + icon.w / 2;
     let cy = icon.y + icon.h / 2;
-    let clamp_x = |x: i32| x.clamp(work.x + margin, work.right() - margin - w);
     let clamp_y = |y: i32| y.clamp(work.y + margin, work.bottom() - margin - h);
     if icon.y >= work.bottom() - 2 || cy > work.bottom() {
         // taskbar at the bottom
-        Rect::new(clamp_x(work.right() - margin - w).min(clamp_x(cx - w / 2).max(clamp_x(cx - w + 40))), work.bottom() - margin - h, w, h)
+        Rect::new(work.right() - margin - w, work.bottom() - margin - h, w, h)
     } else if icon.bottom() <= work.y + 2 || cy < work.y {
-        Rect::new(clamp_x(cx - w / 2), work.y + margin, w, h)
+        Rect::new(work.right() - margin - w, work.y + margin, w, h)
     } else if icon.x >= work.right() - 2 || cx > work.right() {
         Rect::new(work.right() - margin - w, clamp_y(cy - h / 2), w, h)
     } else if icon.right() <= work.x + 2 || cx < work.x {
@@ -184,15 +184,36 @@ mod tests {
     fn flyout_sits_above_a_bottom_taskbar() {
         let work = Rect::new(0, 0, 1920, 1032);
         let icon = Rect::new(1700, 1040, 24, 24);
-        let r = flyout_rect(icon, work, 360, 500, 12);
-        assert_eq!(r.bottom(), 1020);
-        assert!(r.right() <= 1908 && r.x <= 1712 && r.right() >= 1712, "{r:?}");
+        assert_eq!(flyout_rect(icon, work, 360, 500, 12).bottom(), 1020);
         // top taskbar
         let r = flyout_rect(Rect::new(1700, 4, 24, 24), Rect::new(0, 40, 1920, 1040), 360, 500, 12);
         assert_eq!(r.y, 52);
         // too tall for the screen: shrinks
         let r = flyout_rect(icon, work, 360, 5000, 12);
         assert_eq!((r.y, r.h), (12, 1008));
+    }
+
+    #[test]
+    fn flyout_is_as_far_from_the_edge_wherever_the_icon_is() {
+        for k in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            let px = |v: i32| (v as f64 * k).round() as i32;
+            let (w, h, gap) = (px(360), px(500), px(12));
+            let (sw, sh, bar) = (3840, 2160, px(48));
+            for left in [40, 100, 192, 300, 500, 900] {
+                let x = sw - px(left);
+                // taskbar at the bottom
+                let r = flyout_rect(Rect::new(x, sh - px(36), px(24), px(24)), Rect::new(0, 0, sw, sh - bar), w, h, gap);
+                assert_eq!((sw - r.right(), sh - bar - r.bottom()), (gap, gap), "{k} {left}");
+                // at the top
+                let r = flyout_rect(Rect::new(x, px(12), px(24), px(24)), Rect::new(0, bar, sw, sh - bar), w, h, gap);
+                assert_eq!((sw - r.right(), r.y - bar), (gap, gap), "{k} {left}");
+            }
+            // at the sides
+            let r = flyout_rect(Rect::new(sw - px(36), 1500, px(24), px(24)), Rect::new(0, 0, sw - bar, sh), w, h, gap);
+            assert_eq!(sw - bar - r.right(), gap);
+            let r = flyout_rect(Rect::new(px(12), 1500, px(24), px(24)), Rect::new(bar, 0, sw - bar, sh), w, h, gap);
+            assert_eq!(r.x - bar, gap);
+        }
     }
 
     /// Widths like those of the call buttons: glyph with space 23, then Unmute, Hold to Talk, Hang Up.
