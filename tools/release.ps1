@@ -1,10 +1,11 @@
-# Builds, signs and publishes a Porchlight release on git.szehner.com.
+# Builds, signs and publishes a Porchlight release on git.szehner.com and on GitHub, where the app looks for updates.
 #   tools/release.ps1 -Notes notes.md              version from Cargo.toml; "-mN" versions go out as pre-releases
 #   tools/release.ps1 -Notes notes.md -DryRun      build, zip and sign only (dist\)
+#   tools/release.ps1 -Notes notes.md -NoGitHub    git.szehner.com only; tools/github-upload.ps1 does the rest later
 # Run with PowerShell 7 (pwsh). Needs: the release key (tools/release-key.ps1 -New, once), the
 # code-signing certificate (tools/codesign.ps1), libmpv-2.dll in ..\porchlight-deps\mpv,
-# and the Forgejo token in ~/.ssh/forgejo_claude.token (never printed).
-param([Parameter(Mandatory)] [string]$Notes, [switch]$DryRun, [string]$MpvDir)
+# the Forgejo token in ~/.ssh/forgejo_claude.token (never printed) and the GitHub token (tools/github-upload.ps1 -SetToken).
+param([Parameter(Mandatory)] [string]$Notes, [switch]$DryRun, [switch]$NoGitHub, [string]$MpvDir)
 $ErrorActionPreference = "Stop"
 $repo = Resolve-Path (Join-Path $PSScriptRoot "..")
 Set-Location $repo
@@ -22,6 +23,7 @@ if (-not $DryRun) {
     $head = (git rev-parse HEAD).Trim()
     $remote = (git ls-remote origin refs/heads/main) -split "\s+" | Select-Object -First 1
     if ($remote -ne $head) { throw "push main first (origin/main is $remote, HEAD is $head)" }
+    if (-not $NoGitHub) { & (Join-Path $PSScriptRoot "github-upload.ps1") -CheckToken }  # stops here, before the long build
 }
 
 cargo test --lib --quiet
@@ -124,6 +126,11 @@ foreach ($f in @($zip, "$zip.sha256", "$zip.minisig", $setup, "$setup.sha256", "
     Invoke-RestMethod -Method Post -Uri "$api/releases/$($rel.id)/assets?name=$name" -Headers $headers -Form $form | Out-Null
     Write-Host "uploaded $name"
 }
-$token = $null
+if (-not $NoGitHub) {
+    # the mirror also runs by itself, only later
+    try { Invoke-RestMethod -Method Post -Uri "$api/push_mirrors-sync" -Headers $headers | Out-Null } catch { Write-Warning "could not start the mirror: $($_.Exception.Message)" }
+}
+$token = $headers = $null
 Write-Host "published: https://git.szehner.com/claude/porchlight/releases/tag/$tag"
-Write-Host "the app looks for updates on GitHub: run tools\github-upload.ps1 once the mirror has pushed $tag"
+if ($NoGitHub) { Write-Host "the app looks for updates on GitHub: run tools\github-upload.ps1 -Version $version" }
+else { & (Join-Path $PSScriptRoot "github-upload.ps1") -Version $version -WaitMinutes 10 }

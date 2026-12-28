@@ -1,16 +1,21 @@
 # Copies published Porchlight releases (notes, installer, zip, signatures) from git.szehner.com to GitHub Releases.
-# The mirror brings commits and tags to GitHub, but not releases or their files.
+# The mirror brings commits and tags to GitHub, but not releases or their files. tools/release.ps1 runs this.
+#   tools/github-upload.ps1 -SetToken                            once, and when the token has expired
 #   tools/github-upload.ps1                                      the newest full release
 #   tools/github-upload.ps1 -Version 1.7.4,1.7.5
 #   tools/github-upload.ps1 -DryRun                              downloads and checks only; GitHub is not contacted
 # Run with PowerShell 7 (pwsh); needs node. Another repository: -Repo owner/name.
-# Token: a fine-grained GitHub token for that one repository with "Contents: Read and write". The script asks for
-# it, or takes $env:GITHUB_TOKEN; it never saves or prints it.
+# Token: a fine-grained GitHub token for that one repository with "Contents: Read and write". -SetToken asks for it,
+# tries it and keeps it in %USERPROFILE%\.porchlight, encrypted with DPAPI: only this Windows user on this PC can
+# read it. $env:GITHUB_TOKEN goes first. It is never printed.
 # Safe to run again: it uploads only what is missing. A new release stays a draft until all of its files are there.
 param(
     [string]$Repo = "bakedleo/Porchlight",
     [string[]]$Version,
     [switch]$DryRun,
+    [switch]$SetToken,
+    [switch]$CheckToken,  # only tries the token
+    [int]$WaitMinutes = 0,  # how long to wait for the mirror to bring the tag
     [switch]$AllowOld,  # versions before 1.7.4 lack licence texts; those before 1.7.1 also hold folder paths of the PC that built them
     [string]$GitHubApi = "https://api.github.com"  # another address is for tests with a local stand-in
 )
@@ -26,6 +31,62 @@ $names = foreach ($n in $setupName, $zipName) { $n; "$n.sha256"; "$n.minisig" }
 $test = ([uri]$GitHubApi).IsLoopback
 if (-not $test -and $GitHubApi -ne "https://api.github.com") { throw "-GitHubApi takes only a local address" }
 if (-not $DryRun -and $Repo -notmatch '^[\w.-]+/[\w.-]+$') { throw "name the GitHub repository: -Repo owner/name" }
+
+# The token, and calls to GitHub
+$tokenFile = Join-Path $HOME ".porchlight\github-token.dpapi"
+if ($test) { $tokenFile = Join-Path ([IO.Path]::GetTempPath()) "porchlight-test-github-token.dpapi" }
+$setCommand = "pwsh $PSCommandPath -SetToken"
+$token = $null
+if ($SetToken) {
+    $token = Read-Host "GitHub token for $Repo" -AsSecureString
+    if (-not $token.Length) { throw "no token given; nothing was saved" }
+} elseif (-not $DryRun) {
+    if ($env:GITHUB_TOKEN) { $token = ConvertTo-SecureString $env:GITHUB_TOKEN.Trim() -AsPlainText -Force }
+    elseif (Test-Path $tokenFile) {
+        # (ConvertFrom-SecureString without a key is DPAPI for this user)
+        $token = try { Get-Content $tokenFile -Raw | ConvertTo-SecureString } catch { throw "the saved GitHub token cannot be read by this Windows user; run: $setCommand" }
+    } else { throw "no GitHub token is saved; run: $setCommand" }
+}
+$common = @{
+    Authentication          = "Bearer"
+    Token                   = $token
+    AllowUnencryptedAuthentication = $test
+    Headers                 = @{ Accept = "application/vnd.github+json"; "X-GitHub-Api-Version" = "2022-11-28" }
+    UserAgent               = "porchlight-upload"
+}
+$api = "$GitHubApi/repos/$Repo"
+function Invoke-GitHub([string]$method, [string]$url, $body) {
+    $more = $null -eq $body ? @{} : @{ ContentType = "application/json; charset=utf-8"; Body = [Text.Encoding]::UTF8.GetBytes(($body | ConvertTo-Json)) }
+    Invoke-RestMethod -Method $method -Uri $url @common @more
+}
+# Tries the token before anything is downloaded or built. A release without a tag name is refused as incomplete
+# (422) when the token may write, so this makes nothing.
+function Test-Token {
+    $answer = Invoke-WebRequest -Method Get -Uri $api @common -SkipHttpErrorCheck
+    switch ([int]$answer.StatusCode) {
+        200 { }
+        401 { throw "GitHub refused the token: it has expired, was revoked or is mistyped. Make a new one and run: $setCommand" }
+        404 { throw "GitHub shows no repository $Repo to this token: the repository is not made yet, has another name, or the token is not for it" }
+        default { throw "GitHub answered $_ to the token check; try again later" }
+    }
+    $write = Invoke-WebRequest -Method Post -Uri "$api/releases" @common -ContentType "application/json" -Body "{}" -SkipHttpErrorCheck
+    if ([int]$write.StatusCode -in 403, 404) { throw "the token may read $Repo but not write to it: it needs 'Contents: Read and write'. Change that on GitHub, or run: $setCommand" }
+    if ([int]$write.StatusCode -ne 422) { throw "GitHub answered $([int]$write.StatusCode) to the write check; try again later" }
+    $ends = "$($answer.Headers["github-authentication-token-expiration"])" -replace " UTC$", "Z" -replace " ", "T"
+    $when = [DateTimeOffset]::MinValue
+    if ([DateTimeOffset]::TryParse($ends, [ref]$when)) {
+        $days = [int]($when - [DateTimeOffset]::Now).TotalDays
+        Write-Host "GitHub token works; it ends on $($when.LocalDateTime.ToString("yyyy-MM-dd"))"
+        if ($days -lt 21) { Write-Warning "the GitHub token ends in $days days. Make a new one and run: $setCommand" }
+    } else { Write-Host "GitHub token works" }
+}
+if (-not $DryRun) { Test-Token }
+if ($SetToken) {
+    New-Item -ItemType Directory -Force (Split-Path $tokenFile) | Out-Null
+    ConvertFrom-SecureString $token | Set-Content $tokenFile -NoNewline
+    Write-Host "saved, encrypted for this Windows user"
+}
+if ($SetToken -or $CheckToken) { return }
 
 function Get-Numbers([string]$v) { [version]($v -split "-")[0] }
 
@@ -74,24 +135,6 @@ function Get-Checked($release, [string]$dir) {
     }
 }
 
-$token = $null
-if (-not $DryRun) {
-    $token = $env:GITHUB_TOKEN ? (ConvertTo-SecureString $env:GITHUB_TOKEN.Trim() -AsPlainText -Force) : (Read-Host "GitHub token for $Repo" -AsSecureString)
-    if (-not $token.Length) { throw "no token given" }
-}
-$common = @{
-    Authentication          = "Bearer"
-    Token                   = $token
-    AllowUnencryptedAuthentication = $test
-    Headers                 = @{ Accept = "application/vnd.github+json"; "X-GitHub-Api-Version" = "2022-11-28" }
-    UserAgent               = "porchlight-upload"
-}
-$api = "$GitHubApi/repos/$Repo"
-function Invoke-GitHub([string]$method, [string]$url, $body) {
-    $more = $null -eq $body ? @{} : @{ ContentType = "application/json; charset=utf-8"; Body = [Text.Encoding]::UTF8.GetBytes(($body | ConvertTo-Json)) }
-    Invoke-RestMethod -Method $method -Uri $url @common @more
-}
-
 $temp = Join-Path ([IO.Path]::GetTempPath()) "porchlight-upload-$([guid]::NewGuid())"
 try {
     $existing = @()
@@ -105,10 +148,14 @@ try {
         # Without the tag GitHub would make one itself, on whatever main is there
         foreach ($r in $releases) {
             $want = (Invoke-RestMethod "$source/tags/$($r.tag_name)").commit.sha
-            $got = try { (Invoke-GitHub Get "$api/commits/tags/$($r.tag_name)").sha } catch {
-                if ([int]$_.Exception.Response.StatusCode -notin 404, 409, 422) { throw }
+            for ($end = (Get-Date).AddMinutes($WaitMinutes); ; Start-Sleep ($test ? 1 : 15)) {
+                $got = try { (Invoke-GitHub Get "$api/commits/tags/$($r.tag_name)").sha } catch {
+                    if ([int]$_.Exception.Response.StatusCode -notin 404, 409, 422) { throw }
+                }
+                if ($got -or (Get-Date) -ge $end) { break }
+                if (-not $said) { $said = $true; Write-Host "waiting for the mirror to bring $($r.tag_name) to GitHub" }
             }
-            if (-not $got) { throw "$($r.tag_name) is not on GitHub yet: let the mirror push first" }
+            if (-not $got) { throw "$($r.tag_name) is not on GitHub yet, so nothing was uploaded. Look at the push mirror in the repository settings on git.szehner.com, then run: pwsh $PSCommandPath -Version $($r.tag_name.TrimStart("v"))" }
             if ($got -ne $want) { throw "$($r.tag_name) is another commit on GitHub than on git.szehner.com" }
         }
     }

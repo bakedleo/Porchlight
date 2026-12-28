@@ -232,10 +232,8 @@ cargo build --release
 
 Releases are made with `tools/release.ps1`. It builds, signs the exe and the
 installer with the code-signing certificate (`tools/codesign.ps1`), zips, signs with the release
-key, and publishes.
-
-The app gets its updates from GitHub, and the GitHub mirror gets commits and tags, not releases. `tools/github-upload.ps1`
-copies the newest release and its files there, so run it after each release; it asks for a GitHub token and does not save it.
+key, and publishes. The app gets its updates from GitHub, and the mirror there gets commits and tags only, so the
+last step (`tools/github-upload.ps1`) copies the release and its files to GitHub.
 
 ## Known limits
 
