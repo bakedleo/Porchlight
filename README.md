@@ -6,7 +6,9 @@ its own a little after things go quiet. A doorbell ring becomes a call you can a
 through.
 
 It has the Windows 11 look, in light or dark, with 15 icons and matching color schemes to pick
-from, and it talks only to your console.
+from, and it talks only to your console and, for updates, to GitHub.
+
+Porchlight is not made or endorsed by Ubiquiti. UniFi and UniFi Protect are trademarks of Ubiquiti Inc.
 
 <p>
   <img src="docs/flyout.png" alt="The tray panel: every camera with a recent picture" width="300">
@@ -122,7 +124,7 @@ from, and it talks only to your console.
 - An option to start with Windows.
 - **Secure by default**: the console certificate is pinned the first time Porchlight connects
   (trust on first use). The API key is stored encrypted for your Windows account (DPAPI).
-- **Signed auto-updates** from this repository's releases (details below). Settings shows
+- **Signed auto-updates** from the releases on GitHub (details below). Settings shows
   what is new before you update. Windows you opened come back after an update.
 - **First run**: Settings opens on a welcome card with the three setup steps.
 
@@ -137,7 +139,7 @@ from, and it talks only to your console.
    With the API key Porchlight can also ask Protect for the stream itself, but turning it on
    in Protect is the dependable way.
 3. **Install Porchlight.** Download `porchlight-setup-x64.exe` from the
-   [releases page](https://git.szehner.com/claude/porchlight/releases) and run it.
+   [releases page](https://github.com/bakedleo/Porchlight/releases) and run it.
    - It installs for your Windows account only, so it needs no admin rights. The install
      folder is `%LocalAppData%\Programs\Porchlight`.
    - It adds a Start menu shortcut, an optional desktop shortcut, and a *Start Porchlight when
@@ -193,7 +195,7 @@ Porchlight does not use UniFi's cloud relay.
 
 ## Updates
 
-Porchlight checks `https://git.szehner.com/api/v1/repos/claude/porchlight/releases` at start-up
+Porchlight checks the [releases on GitHub](https://github.com/bakedleo/Porchlight/releases) at start-up
 and every 6 hours. Before installing anything it checks three things:
 
 - the ZIP's SHA-256;
@@ -212,6 +214,11 @@ choose automatic, notify only, or off, and stable or pre-release.
 - `--settings [page]` opens Settings at start-up.
 - `--autostart` is used by the Windows start-up entry.
 
+## Reporting a problem
+
+Open an issue on [GitHub](https://github.com/bakedleo/Porchlight/issues). Everyone can read it, so take addresses and
+camera names out of any log you post.
+
 ## Building
 
 You need Rust (MSVC toolchain), and `libmpv-2.dll` from an
@@ -227,8 +234,8 @@ Releases are made with `tools/release.ps1`. It builds, signs the exe and the
 installer with the code-signing certificate (`tools/codesign.ps1`), zips, signs with the release
 key, and publishes.
 
-The GitHub mirror gets commits and tags, not releases. `tools/github-upload.ps1 -Repo owner/name`
-copies the newest release and its files there; it asks for a GitHub token and does not save it.
+The app gets its updates from GitHub, and the GitHub mirror gets commits and tags, not releases. `tools/github-upload.ps1`
+copies the newest release and its files there, so run it after each release; it asks for a GitHub token and does not save it.
 
 ## Known limits
 
@@ -246,4 +253,10 @@ copies the newest release and its files there; it asks for a GitHub token and do
 
 ## Licence
 
-MIT. libmpv is LGPL/GPL; see the mpv project for its licence.
+Porchlight's source is [MIT](LICENSE). The settings and history windows are made with
+[Slint](https://slint.dev), under its Royalty-free License 2.0 or the GPL 3.
+
+The downloads also contain libmpv, the video player library of [mpv](https://mpv.io), as built by
+[mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake). That build is under the GNU General Public
+License, so the terms of its version 3 apply when you pass on a download as a whole. The `LICENSE` file in each
+download has the license texts of everything inside, and says where the source of libmpv is.

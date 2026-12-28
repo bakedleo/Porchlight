@@ -54,6 +54,8 @@ pub enum UiAct {
     Export,
     Import,
     OpenLogFolder,
+    OpenIssues,
+    OpenLicenses,
     SettingsClosed,
     HistoryOpen(String, i64),
     HistoryClear,
@@ -1014,6 +1016,8 @@ impl App {
                 }
             }
             UiAct::OpenLogFolder => sys::open_url(&sys::data_dir().display().to_string()),
+            UiAct::OpenIssues => sys::open_url(porchlight::core::update::ISSUES_URL),
+            UiAct::OpenLicenses => sys::open_in_notepad(&sys::exe_dir().join("LICENSE")),
             UiAct::SettingsClosed => {
                 self.mic_test = None;
                 self.sound = None;
@@ -1261,6 +1265,8 @@ fn wire_settings(w: &SettingsWindow) {
     w.on_export_settings(|| q(UiAct::Export));
     w.on_import_settings(|| q(UiAct::Import));
     w.on_open_log_folder(|| q(UiAct::OpenLogFolder));
+    w.on_open_issues(|| q(UiAct::OpenIssues));
+    w.on_open_licenses(|| q(UiAct::OpenLicenses));
     w.on_browse_snapshots(|| q(UiAct::BrowseSnapshots));
     w.on_open_snapshots(|| q(UiAct::OpenSnapshots));
     w.on_save_appearance(|| q(UiAct::SaveAppearance));

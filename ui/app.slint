@@ -1,4 +1,4 @@
-import { Button, CheckBox, ComboBox, LineEdit, SpinBox, Slider, Switch, ScrollView, ListView, Palette } from "std-widgets.slint";
+import { AboutSlint, Button, CheckBox, ComboBox, LineEdit, SpinBox, Slider, Switch, ScrollView, ListView, Palette } from "std-widgets.slint";
 
 export struct RuleRow { name: string, enabled: bool, summary: string }
 export struct Check { label: string, checked: bool }
@@ -418,6 +418,8 @@ export component SettingsWindow inherits Window {
     callback export-settings();
     callback import-settings();
     callback open-log-folder();
+    callback open-issues();
+    callback open-licenses();
 
     // a click on empty space takes the focus (and the caret) out of a text box
     blur := FocusScope { x: 0; y: 0; width: 1px; height: 1px; }
@@ -1171,7 +1173,7 @@ export component SettingsWindow inherits Window {
                         control-width: 220px; fill: true;
                         ComboBox { model: ["Stable Releases", "Pre-Releases Too"]; current-index <=> root.update-channel; selected => { root.save-updates(); } }
                     }
-                    Hint { text: "Updates come from git.szehner.com. Every download is checked against its SHA-256 and the Porchlight release signature before it is installed."; }
+                    Hint { text: "Updates come from Porchlight's releases on GitHub. Every download is checked against its SHA-256 and the Porchlight release signature before it is installed."; }
                 }
             }
 
@@ -1199,7 +1201,7 @@ export component SettingsWindow inherits Window {
                                 alignment: center;
                                 spacing: 2px;
                                 Text { text: "Porchlight " + root.version; color: Look.text; font-size: 16px; font-weight: 600; }
-                                Text { text: "Pops up UniFi Protect cameras when something happens. Talks only to your console and, for updates, to git.szehner.com. No cloud, no telemetry."; wrap: word-wrap; color: Look.text-dim; }
+                                Text { text: "Pops up UniFi Protect cameras when something happens. Talks only to your console and, for updates, to GitHub. No cloud, no telemetry."; wrap: word-wrap; color: Look.text-dim; }
                             }
                         }
                     }
@@ -1225,7 +1227,28 @@ export component SettingsWindow inherits Window {
                         control-width: 120px;
                         Button { text: "Open Folder"; clicked => { root.open-log-folder(); } }
                     }
+                    SettingCard {
+                        icon: "\u{ED15}";
+                        title: "Report a Problem";
+                        description: "Opens Porchlight's issues page on GitHub. Everyone can read it, so take addresses and camera names out of logs you post.";
+                        control-width: 120px;
+                        Button { text: "Report"; clicked => { root.open-issues(); } }
+                    }
+                    SettingCard {
+                        icon: "\u{E8A5}";
+                        title: "Licenses";
+                        description: "Porchlight's own license, and those of the video player and the libraries in it";
+                        control-width: 120px;
+                        Button { text: "Open"; clicked => { root.open-licenses(); } }
+                    }
                     Text { text: root.about-status; wrap: word-wrap; color: Look.text; }
+                    Text { text: "Porchlight is not made or endorsed by Ubiquiti. UniFi and UniFi Protect are trademarks of Ubiquiti Inc."; wrap: word-wrap; color: Look.text-dim; }
+                    Rectangle { height: 6px; }
+                    // Slint's licence asks for this
+                    HorizontalLayout {
+                        alignment: start;
+                        AboutSlint { width: 184px; }
+                    }
                 }
             }
         }

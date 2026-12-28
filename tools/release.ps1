@@ -67,6 +67,10 @@ Copy-Item target\release\porchlight.exe (Join-Path $stage "Porchlight.exe")  # t
 & (Join-Path $PSScriptRoot "codesign.ps1") -Sign (Join-Path $stage "Porchlight.exe")
 Copy-Item (Join-Path $MpvDir "libmpv-2.dll") $stage
 Copy-Item README.md, LICENSE $stage
+# The licences of everything inside go into the same file: a new file would stay behind when a copy that was
+# updated in the app is uninstalled
+node (Join-Path $PSScriptRoot "notices.mjs") (Join-Path $stage "LICENSE")
+if ($LASTEXITCODE) { throw "the licences of the libraries are not complete" }
 # The uninstaller program goes into the zip too, so that an in-app update can replace the installed one
 $iscc = Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"
 if (-not (Test-Path $iscc)) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
@@ -122,3 +126,4 @@ foreach ($f in @($zip, "$zip.sha256", "$zip.minisig", $setup, "$setup.sha256", "
 }
 $token = $null
 Write-Host "published: https://git.szehner.com/claude/porchlight/releases/tag/$tag"
+Write-Host "the app looks for updates on GitHub: run tools\github-upload.ps1 once the mirror has pushed $tag"

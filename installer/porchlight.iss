@@ -21,9 +21,9 @@ AppName=Porchlight
 AppVersion={#AppVer}
 AppVerName=Porchlight {#AppVer}
 AppPublisher=Zehner Software
-AppPublisherURL=https://git.szehner.com/claude/porchlight
-AppSupportURL=https://git.szehner.com/claude/porchlight
-AppUpdatesURL=https://git.szehner.com/claude/porchlight/releases
+AppPublisherURL=https://github.com/bakedleo/Porchlight
+AppSupportURL=https://github.com/bakedleo/Porchlight/issues
+AppUpdatesURL=https://github.com/bakedleo/Porchlight/releases
 VersionInfoVersion={#FileVer}
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=
@@ -44,7 +44,8 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
 CloseApplications=force
 RestartApplications=no
-LicenseFile={#SrcDir}\LICENSE
+; the installed LICENSE also has the licences of the libraries, too long for this page
+LicenseFile=..\LICENSE
 
 [Messages]
 ; Inno Setup's own choices and headings, in title case like the app.

@@ -2,11 +2,13 @@
 
 use anyhow::{anyhow, bail, Context, Result};
 use semver::Version;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use sha2::{Digest, Sha256};
 
 pub const ZIP_NAME: &str = "porchlight-windows-x64.zip";
-pub const RELEASES_API: &str = "https://git.szehner.com/api/v1/repos/claude/porchlight/releases";
+/// Where people report problems.
+pub const ISSUES_URL: &str = "https://github.com/bakedleo/Porchlight/issues";
+pub const RELEASES_API: &str = "https://api.github.com/repos/bakedleo/Porchlight/releases";
 
 /// Minisign public key of the Porchlight release key (base64 line of the .pub file).
 pub const RELEASE_PUBLIC_KEY: &str = include_str!("../../assets/release.pub.b64");
@@ -26,10 +28,15 @@ pub struct Release {
     pub prerelease: bool,
     #[serde(default)]
     pub draft: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "text_or_null")]
     pub body: String,
     #[serde(default)]
     pub assets: Vec<Asset>,
+}
+
+/// GitHub sends null for a release without notes.
+fn text_or_null<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
 }
 
 impl Release {
@@ -135,6 +142,15 @@ mod tests {
         // bad versions skipped
         let cur = parse_version("1.0.0-m1").unwrap();
         assert_eq!(pick_update(&cur, &rs, false, &["1.0.0".into()]).map(|r| r.tag_name.as_str()), None);
+    }
+
+    #[test]
+    fn reads_github_releases() {
+        let j = r#"[{"id":1,"tag_name":"v2.0.0","name":null,"body":null,"draft":false,"prerelease":false,"assets":[
+            {"name":"porchlight-windows-x64.zip","size":5,"state":"uploaded","digest":null,"browser_download_url":"https://github.com/o/r/releases/download/v2.0.0/porchlight-windows-x64.zip"}]}]"#;
+        let rs: Vec<Release> = serde_json::from_str(j).unwrap();
+        assert_eq!((rs[0].body.as_str(), rs[0].asset(ZIP_NAME).unwrap().size), ("", 5));
+        assert!(serde_json::from_str::<Vec<Release>>("[]").unwrap().is_empty());
     }
 
     #[test]

@@ -4,7 +4,7 @@ use anyhow::{anyhow, Result};
 use base64::Engine;
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
@@ -157,6 +157,14 @@ pub fn open_url(url: &str) {
     let verb = wide("open");
     unsafe {
         ShellExecuteW(None, PCWSTR(verb.as_ptr()), PCWSTR(u.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+    }
+}
+
+/// For a text file without an extension, which Windows would ask about.
+pub fn open_in_notepad(path: &Path) {
+    let notepad = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("System32").join("notepad.exe");
+    if let Err(e) = std::process::Command::new(notepad).arg(path).spawn() {
+        log::warn!("open {}: {e}", path.display());
     }
 }
 

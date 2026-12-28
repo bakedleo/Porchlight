@@ -1,23 +1,23 @@
 # Copies published Porchlight releases (notes, installer, zip, signatures) from git.szehner.com to GitHub Releases.
 # The mirror brings commits and tags to GitHub, but not releases or their files.
-#   tools/github-upload.ps1 -Repo owner/name                     the newest full release
-#   tools/github-upload.ps1 -Repo owner/name -Version 1.7.2,1.7.3
+#   tools/github-upload.ps1                                      the newest full release
+#   tools/github-upload.ps1 -Version 1.7.4,1.7.5
 #   tools/github-upload.ps1 -DryRun                              downloads and checks only; GitHub is not contacted
-# Run with PowerShell 7 (pwsh); needs node. The repository can also come from $env:PORCHLIGHT_GITHUB_REPO.
+# Run with PowerShell 7 (pwsh); needs node. Another repository: -Repo owner/name.
 # Token: a fine-grained GitHub token for that one repository with "Contents: Read and write". The script asks for
 # it, or takes $env:GITHUB_TOKEN; it never saves or prints it.
 # Safe to run again: it uploads only what is missing. A new release stays a draft until all of its files are there.
 param(
-    [string]$Repo = $env:PORCHLIGHT_GITHUB_REPO,
+    [string]$Repo = "bakedleo/Porchlight",
     [string[]]$Version,
     [switch]$DryRun,
-    [switch]$AllowOld,  # versions before 1.7.1 hold folder paths of the PC that built them
+    [switch]$AllowOld,  # versions before 1.7.4 lack licence texts; those before 1.7.1 also hold folder paths of the PC that built them
     [string]$GitHubApi = "https://api.github.com"  # another address is for tests with a local stand-in
 )
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"  # the progress bar makes big downloads very slow
 if ($PSVersionTable.PSVersion.Major -lt 7) { throw "run this with PowerShell 7 (pwsh)" }
-$firstClean = [version]"1.7.1"
+$firstClean = [version]"1.7.4"
 $source = "https://git.szehner.com/api/v1/repos/claude/porchlight"
 $zipName = "porchlight-windows-x64.zip"
 $setupName = "porchlight-setup-x64.exe"
@@ -42,7 +42,7 @@ $releases = foreach ($t in $tags) {
     $r = $all | Where-Object tag_name -eq $t
     if (-not $r) { throw "there is no release $t on git.szehner.com" }
     if ((Get-Numbers $t.TrimStart("v")) -lt $firstClean -and -not $AllowOld) {
-        throw "$t holds folder paths of the PC that built it; $firstClean is the first version without them (-AllowOld uploads it anyway)"
+        throw "$t is not meant for GitHub: $firstClean is the first version with the licences of its libraries (-AllowOld uploads it anyway)"
     }
     $r
 }

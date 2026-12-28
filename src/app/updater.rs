@@ -1,4 +1,4 @@
-//! Self-update from git.szehner.com: check, download, verify (SHA-256 + minisign), stage, then
+//! Self-update from the releases on GitHub: check, download, verify (SHA-256 + minisign), stage, then
 //! swap the files when the app is idle and restart. The old process waits for the new one to
 //! report a good start and puts the old files back if it does not.
 
@@ -38,6 +38,7 @@ fn http() -> Result<reqwest::Client> {
 async fn releases(c: &reqwest::Client, pre: bool) -> Result<Vec<Release>> {
     if !pre {
         let r = c.get(format!("{RELEASES_API}/latest")).send().await?;
+        // no full release yet
         if r.status().as_u16() == 404 {
             return Ok(vec![]);
         }
@@ -46,7 +47,7 @@ async fn releases(c: &reqwest::Client, pre: bool) -> Result<Vec<Release>> {
         }
         return Ok(vec![r.json().await?]);
     }
-    let r = c.get(format!("{RELEASES_API}?limit=20")).send().await?;
+    let r = c.get(format!("{RELEASES_API}?per_page=20")).send().await?;
     if !r.status().is_success() {
         bail!("update server: HTTP {}", r.status());
     }
