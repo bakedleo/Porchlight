@@ -54,10 +54,6 @@ impl EventEngine {
         self.cams.get(camera).map(|c| !c.open.is_empty()).unwrap_or(false)
     }
 
-    pub fn active_types(&self, camera: &str) -> BTreeSet<AlertType> {
-        self.cams.get(camera).map(|c| c.types.clone()).unwrap_or_default()
-    }
-
     /// Feeds one add or update. `now_ms` is wall-clock time in ms (used for the safety cap).
     pub fn apply(&mut self, ev: &ProtectEvent, now_ms: i64) -> Vec<AlertChange> {
         let mut out = Vec::new();

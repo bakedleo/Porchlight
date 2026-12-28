@@ -91,7 +91,6 @@ pub fn chrome() -> Chrome {
 pub enum Align {
     Left,
     Center,
-    #[allow(dead_code)]
     Right,
 }
 

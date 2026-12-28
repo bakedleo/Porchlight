@@ -73,7 +73,7 @@ Name: "{userprograms}\Porchlight"; Filename: "{app}\Porchlight.exe"; Comment: "U
 Name: "{userdesktop}\Porchlight"; Filename: "{app}\Porchlight.exe"; Tasks: desktopicon
 
 [Registry]
-; Same value the app writes from Settings > About > Start with Windows.
+; Same value the app writes from Settings > General > Start with Windows.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Porchlight"; ValueData: """{app}\Porchlight.exe"" --autostart"; Tasks: startup; Flags: uninsdeletevalue
 
 [Run]

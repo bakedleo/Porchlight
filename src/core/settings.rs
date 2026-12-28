@@ -226,7 +226,7 @@ pub const SETTINGS_VERSION: u32 = 5;
 
 impl Settings {
     pub fn from_json(s: &str) -> anyhow::Result<Settings> {
-        // groups of older versions (camera wall, all-camera viewer) are ignored, and dropped on save
+        // groups of older versions (such as "wall" and "viewer") are ignored, and dropped on save
         let mut s: Settings = serde_json::from_str(s)?;
         if s.version < 2 {
             // 1.1.1: the ring time default went from 30 s to 10 s; a file still on the old

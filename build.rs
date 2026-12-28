@@ -1,4 +1,4 @@
-// Build script: draws the icon pack (assets/icons, and the .ico for the exe), compiles the
+// Build script: draws the icon of the exe, compiles the
 // Slint UI, and on Windows embeds the icon, version info and manifest.
 
 #[allow(dead_code)]
@@ -62,17 +62,7 @@ fn main() {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let assets = manifest_dir.join("assets");
     std::fs::create_dir_all(&assets).unwrap();
-    let _ = std::fs::remove_file(assets.join("icon-64.png"));
-    let icons = assets.join("icons");
-    std::fs::create_dir_all(&icons).unwrap();
     let png_of = |i: &icon::IconStyle, s: u32| png(s, &icon::render_icon(i, s, None));
-    for (n, i) in icon::ICONS.iter().enumerate() {
-        let base = format!("{:02}-{}", n + 1, i.id);
-        let big = png_of(i, 256);
-        write_if_changed(&icons.join(format!("{base}.svg")), icon::svg_file(i).as_bytes());
-        write_if_changed(&icons.join(format!("{base}.ico")), &icon::ico_file(i, &icon::ICO_SIZES, &big));
-        write_if_changed(&icons.join(format!("{base}.png")), &big);
-    }
 
     slint_build::compile("ui/app.slint").expect("Slint UI");
 
@@ -108,7 +98,7 @@ BEGIN
       VALUE "ProductName", "Porchlight"
       VALUE "ProductVersion", "{ver}"
       VALUE "OriginalFilename", "Porchlight.exe"
-      VALUE "LegalCopyright", "MIT licence"
+      VALUE "LegalCopyright", "MIT License"
     END
   END
   BLOCK "VarFileInfo"

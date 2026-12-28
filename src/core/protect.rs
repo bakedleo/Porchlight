@@ -316,8 +316,9 @@ pub fn private_event(a: &ActionFrame, data: &Value) -> Option<ProtectEvent> {
     }
 }
 
-/// Builds a packet like Protect sends (used by tests and the demo mode).
-pub fn build_private_packet(action: &Value, data: &Value, deflate: bool) -> Vec<u8> {
+/// Builds a packet like Protect sends.
+#[cfg(test)]
+fn build_private_packet(action: &Value, data: &Value, deflate: bool) -> Vec<u8> {
     fn part(kind: u8, v: &Value, deflate: bool) -> Vec<u8> {
         let json = serde_json::to_vec(v).unwrap();
         let body = if deflate {

@@ -86,7 +86,7 @@ pub fn keep_aspect(edge: Edge, r: Rect, aspect: f64, min_w: i32) -> Rect {
 
 /// Where a tray flyout of w x h goes, next to the tray icon `icon`, inside `work` (the work
 /// area of the icon's monitor), `margin` from the taskbar and screen edges. Above or below a
-/// taskbar it is always at the right edge, wherever the icon is, as in Windowsill and Tapline.
+/// taskbar it is always at the right edge, wherever the icon is.
 pub fn flyout_rect(icon: Rect, work: Rect, w: i32, h: i32, margin: i32) -> Rect {
     let w = w.min(work.w - 2 * margin);
     let h = h.min(work.h - 2 * margin);

@@ -16,7 +16,7 @@ param(
     [switch]$SetToken,
     [switch]$CheckToken,  # only tries the token
     [int]$WaitMinutes = 0,  # how long to wait for the mirror to bring the tag
-    [switch]$AllowOld,  # versions before 1.7.4 lack licence texts; those before 1.7.1 also hold folder paths of the PC that built them
+    [switch]$AllowOld,  # versions before 1.7.4 lack licence texts and are not meant for GitHub
     [string]$GitHubApi = "https://api.github.com"  # another address is for tests with a local stand-in
 )
 $ErrorActionPreference = "Stop"

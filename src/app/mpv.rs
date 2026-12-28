@@ -389,8 +389,6 @@ pub fn clip_options(muted: bool) -> Vec<(&'static str, &'static str)> {
 pub struct OpusEncoder {
     enc: *mut c_void,
     api: &'static Api,
-    #[allow(dead_code)]
-    pub rate: i32,
 }
 
 unsafe impl Send for OpusEncoder {}
@@ -404,7 +402,7 @@ impl OpusEncoder {
         if enc.is_null() || err != 0 {
             bail!("opus_encoder_create failed ({err})");
         }
-        Ok(OpusEncoder { enc, api, rate })
+        Ok(OpusEncoder { enc, api })
     }
 
     /// Encodes one frame (`pcm.len()` must be 2.5/5/10/20/40/60 ms worth of samples).

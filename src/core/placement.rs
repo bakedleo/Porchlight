@@ -25,6 +25,7 @@ impl Rect {
     pub fn inflate(&self, d: i32) -> Rect {
         Rect::new(self.x - d, self.y - d, self.w + 2 * d, self.h + 2 * d)
     }
+    #[cfg(test)]
     pub fn contains_rect(&self, o: &Rect) -> bool {
         o.x >= self.x && o.y >= self.y && o.right() <= self.right() && o.bottom() <= self.bottom()
     }
@@ -121,15 +122,6 @@ pub fn evict_for_new(open: &[PopupSlot]) -> Result<Option<u64>, ()> {
         .min_by_key(|p| p.opened_seq)
         .map(|p| Some(p.id))
         .ok_or(())
-}
-
-/// Moves a rect fully inside `work` (for restoring saved positions after a monitor change).
-pub fn clamp_into(r: Rect, work: Rect) -> Rect {
-    let w = r.w.min(work.w);
-    let h = r.h.min(work.h);
-    let x = r.x.clamp(work.x, work.right() - w);
-    let y = r.y.clamp(work.y, work.bottom() - h);
-    Rect::new(x, y, w, h)
 }
 
 /// Snaps a window edge to nearby edges (screen edges or other windows) within `dist` pixels.
@@ -238,14 +230,12 @@ mod tests {
     }
 
     #[test]
-    fn snapping_and_clamp() {
+    fn snapping() {
         let r = snap(Rect::new(7, 300, 200, 100), &[], WORK, 10);
         assert_eq!(r.x, 0);
         let o = Rect::new(500, 500, 200, 100);
         let r = snap(Rect::new(706, 505, 200, 100), &[o], WORK, 10);
         assert_eq!((r.x, r.y), (700, 500));
-        let c = clamp_into(Rect::new(1900, 1000, 300, 200), WORK);
-        assert!(WORK.contains_rect(&c));
     }
 }
 

@@ -1,5 +1,5 @@
 // The Porchlight icons, drawn in code (used at run time for the tray and the windows, and at
-// build time for the files in assets/icons, where build.rs `include!`s this file). All fifteen
+// build time for the exe, where build.rs `include!`s this file). All fifteen
 // share one shape, a "P" that is also a lamp and an eye, in a rounded square:
 // the design is Porchlight's icon pack. An optional status dot goes on top.
 
@@ -127,25 +127,6 @@ fn sample(i: &IconStyle, x: f32, y: f32, dot: Option<u32>) -> u32 {
         mix(16) | mix(8) | mix(0)
     };
     0xff000000 | c
-}
-
-/// The icon as an SVG file.
-#[allow(dead_code)]
-pub fn svg_file(i: &IconStyle) -> String {
-    format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 100 100">
-  <title>Porchlight {}</title>
-  <defs><linearGradient id="g" x1="0" y1="0" x2=".35" y2="1"><stop offset="0" stop-color="#{:06x}"/><stop offset="1" stop-color="#{:06x}"/></linearGradient></defs>
-  <rect width="100" height="100" rx="23" fill="url(#g)"/>
-  <rect x="26" y="17" width="18" height="67" rx="9" fill="#{:06x}"/>
-  <circle cx="52" cy="43" r="26" fill="#{:06x}"/>
-  <circle cx="52" cy="43" r="16" fill="#{:06x}"/>
-  <circle cx="52" cy="43" r="10" fill="#{:06x}"/>
-  <circle cx="56" cy="39" r="3.5" fill="#fffaf0"/>
-</svg>
-"##,
-        i.name, i.bg1, i.bg2, i.body, i.body, i.ring, i.pupil
-    )
 }
 
 /// Builds a .ico file: 32-bit BMP entries, and for 256 px the given PNG.

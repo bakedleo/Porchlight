@@ -29,7 +29,6 @@ pub struct Thumb {
 }
 
 #[derive(Clone)]
-#[allow(dead_code)]
 pub struct FlyCam {
     pub id: String,
     pub name: String,

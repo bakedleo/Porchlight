@@ -32,7 +32,7 @@ Every stacked window carries these window properties (`SetProp`), as 64-bit valu
 
 - A stack is all windows with the same monitor and corner, sorted by order, then by window
   handle (as unsigned 64-bit numbers).
-- Both apps use `stack_rects` (`src/core/placement.rs`) on the monitor's work area.
+- Every app uses `stack_rects` (`src/core/placement.rs`) on the monitor's work area.
   Gap = 12 x dpi / 96, rounded down. An app may use a gap of its own only while no other app is
   in the stack.
 - An app moves only its own windows, never one being dragged or in full screen. It lays out
@@ -67,7 +67,7 @@ Every stacked window carries these window properties (`SetProp`), as 64-bit valu
 
 ## Requirements
 
-Both apps are 64-bit, per-monitor DPI aware (V2) and not elevated. Stacked windows have no
+The apps are 64-bit, per-monitor DPI aware (V2) and not elevated. Stacked windows have no
 invisible frame.
 
 ## Shared test cases for stack_rects

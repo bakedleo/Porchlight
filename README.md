@@ -8,6 +8,8 @@ through.
 It has the Windows 11 look, in light or dark, with 15 icons and matching color schemes to pick
 from, and it talks only to your console and, for updates, to GitHub.
 
+**[Download](https://github.com/bakedleo/Porchlight/releases/latest)** · [Setup](#setup) · [Updates](#updates) · [Building](#building) · [Known limits](#known-limits)
+
 Porchlight is not made or endorsed by Ubiquiti. UniFi and UniFi Protect are trademarks of Ubiquiti Inc.
 
 <p>
@@ -19,6 +21,8 @@ Porchlight is not made or endorsed by Ubiquiti. UniFi and UniFi Protect are trad
 </p>
 
 <sub>Pictures from demo mode (<code>--demo</code>), which uses test cameras.</sub>
+
+## Features
 
 - **Tray panel**: click the tray icon (left or right button) for a panel with every camera and a recent picture
   of each. Click cameras to open or close their windows; the panel stays open, so you can
@@ -143,7 +147,7 @@ Porchlight is not made or endorsed by Ubiquiti. UniFi and UniFi Protect are trad
    - It installs for your Windows account only, so it needs no admin rights. The install
      folder is `%LocalAppData%\Programs\Porchlight`.
    - It adds a Start menu shortcut, an optional desktop shortcut, and a *Start Porchlight when
-     Windows starts* option (on by default; the same setting as in Porchlight's *About* page).
+     Windows starts* option (on by default; the same setting as in *Settings → General*).
    - You can uninstall it from *Settings → Apps*. The uninstaller asks whether to keep your
      settings.
    - The installer and `Porchlight.exe` are signed by *Zehner Software* with a self-signed
@@ -163,9 +167,8 @@ Porchlight is not made or endorsed by Ubiquiti. UniFi and UniFi Protect are trad
      Porchlight icon onto the taskbar so it is always one click away.
    - On the first connection Porchlight remembers the console's certificate. If the
      certificate ever changes, Porchlight refuses to connect until you press *Forget
-     certificates*. That only happens after a console reset or a certificate replacement.
-5. Optional: under *General*, turn on *Start with Windows*.
-6. Optional, for **recordings**: Protect's API keys cannot fetch recordings, so this needs a
+     Certificates*. That only happens after a console reset or a certificate replacement.
+5. Optional, for **recordings**: Protect's API keys cannot fetch recordings, so this needs a
    console account too. In UniFi OS add an admin with *local access only* (no two-step
    verification) and the *view-only* role for Protect. Enter its name and password under
    *Settings → Connection → Recordings* and press *Save and Connect*. Porchlight uses it for
@@ -189,7 +192,8 @@ Porchlight does not use UniFi's cloud relay.
 | What | Where |
 | --- | --- |
 | Settings | `%AppData%\Porchlight\settings.json` (the API key and password are DPAPI-encrypted) |
-| Log, snapshots, update downloads | `%LocalAppData%\Porchlight` |
+| Log, alert history, saved detections, update downloads | `%LocalAppData%\Porchlight` |
+| Snapshots | `Pictures\Porchlight`, or the folder you pick in *Settings → General* |
 
 *About → Export Settings* writes a copy without the API key, password and pinned certificates.
 
@@ -249,7 +253,7 @@ last step (`tools/github-upload.ps1`) copies the release and its files to GitHub
   supported.
 - Windows 10 1809 or newer, 64-bit.
 
-## Licence
+## License
 
 Porchlight's source is [MIT](LICENSE). The settings and history windows are made with
 [Slint](https://slint.dev), under its Royalty-free License 2.0 or the GPL 3.

@@ -4,6 +4,8 @@ version = "1.7.4"
 edition = "2021"
 description = "Windows tray app that pops up UniFi Protect cameras on alerts"
 license = "MIT"
+repository = "https://github.com/bakedleo/Porchlight"
+publish = false
 build = "build.rs"
 
 [lib]
