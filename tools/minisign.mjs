@@ -2,7 +2,8 @@
 //   node tools/minisign.mjs keygen                  -> stdout: {"secret":"<b64 40 bytes>","public":"<b64 minisign public key>"}
 //   node tools/minisign.mjs sign <file> <version>   -> key (b64 of 40 bytes: key id + Ed25519 seed) on stdin;
 //                                                      writes <file>.minisig, trusted comment names the version
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign } from "node:crypto";
+//   node tools/minisign.mjs verify <file> <version> <public key file>   -> checks <file>.minisig and the version in it
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 
 const PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
@@ -39,7 +40,20 @@ if (cmd === "keygen") {
         `${Buffer.concat([Buffer.from("ED"), id, sig]).toString("base64")}\n` +
         `trusted comment: ${comment}\n${global.toString("base64")}\n`);
     console.log(`signed ${file} for ${version}`);
+} else if (cmd === "verify") {
+    const [file, version, pubFile] = args;
+    if (!pubFile) { console.error("usage: verify <file> <version> <public key file>"); process.exit(2); }
+    const pub = Buffer.from(readFileSync(pubFile, "utf8").trim(), "base64");
+    const [, sigLine, commentLine, globalLine] = readFileSync(file + ".minisig", "utf8").split(/\r?\n/);
+    const sig = Buffer.from(sigLine, "base64"), comment = commentLine.replace(/^trusted comment: /, "");
+    const key = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: pub.subarray(10).toString("base64url") }, format: "jwk" });
+    const hash = createHash("blake2b512").update(readFileSync(file)).digest();
+    const ok = sig.subarray(0, 2).toString() === "ED" && sig.subarray(2, 10).equals(pub.subarray(2, 10))
+        && verify(null, hash, key, sig.subarray(10))
+        && verify(null, Buffer.concat([sig.subarray(10), Buffer.from(comment)]), key, Buffer.from(globalLine, "base64"));
+    if (!ok) { console.error("bad signature"); process.exit(1); }
+    if (!comment.split("\t").includes("version:" + version)) { console.error("signed for another version: " + comment); process.exit(1); }
 } else {
-    console.error("usage: keygen | sign <file> <version>");
+    console.error("usage: keygen | sign <file> <version> | verify <file> <version> <public key file>");
     process.exit(2);
 }

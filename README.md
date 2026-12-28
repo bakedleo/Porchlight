@@ -227,6 +227,9 @@ Releases are made with `tools/release.ps1`. It builds, signs the exe and the
 installer with the code-signing certificate (`tools/codesign.ps1`), zips, signs with the release
 key, and publishes.
 
+The GitHub mirror gets commits and tags, not releases. `tools/github-upload.ps1 -Repo owner/name`
+copies the newest release and its files there; it asks for a GitHub token and does not save it.
+
 ## Known limits
 
 - **Video certificate.** Video comes over RTSPS. Porchlight checks the certificate on port
