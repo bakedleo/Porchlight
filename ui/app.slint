@@ -1,4 +1,4 @@
-import { AboutSlint, Button, CheckBox, ComboBox, LineEdit, SpinBox, Slider, Switch, ScrollView, ListView, Palette } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, LineEdit, SpinBox, Slider, Switch, ScrollView, ListView, Palette } from "std-widgets.slint";
 
 export struct RuleRow { name: string, enabled: bool, summary: string }
 export struct Check { label: string, checked: bool }
@@ -83,6 +83,8 @@ component SectionTitle inherits Text {
 // A settings card: icon, title and description on the left, the control on the right.
 component SettingCard inherits Rectangle {
     in property <string> icon;
+    // Slint's own small logo in the place of the icon (never changed or recolored: its licence)
+    in property <bool> slint-logo;
     in property <string> title;
     in property <string> description;
     in property <length> control-width: 260px;
@@ -100,6 +102,10 @@ component SettingCard inherits Rectangle {
         padding-bottom: 12px;
         spacing: 16px;
         if root.icon != "": Icon { text: root.icon; width: 20px; font-size: 18px; }
+        if root.slint-logo: VerticalLayout {
+            alignment: center;
+            Rectangle { width: 20px; height: 28px; Image { x: (parent.width - self.width) / 2; width: 28px; height: 28px; source: Look.dark ? @image-url("slint-logo-small-dark.svg") : @image-url("slint-logo-small-light.svg"); } }
+        }
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
@@ -120,6 +126,14 @@ component SettingCard inherits Rectangle {
             }
         }
     }
+}
+
+// Someone's work in Porchlight: whose it is, what it does, and their page.
+component CreditCard inherits SettingCard {
+    in property <string> link;
+    callback open(string);
+    control-width: 120px;
+    Button { text: "Website"; accessible-label: "Website of " + root.title; clicked => { root.open(root.link); } }
 }
 
 // A plain card for free-form content.
@@ -177,6 +191,21 @@ component TimeBox inherits ComboBox {
     width: 58px;
 }
 
+// An hour and a minute.
+component TimePair inherits HorizontalLayout {
+    in property <[string]> hours;
+    in property <[string]> minutes;
+    in property <int> h;
+    in property <int> m;
+    in property <string> hour-label;
+    in property <string> minute-label;
+    callback hour(string);
+    callback minute(string);
+    spacing: 4px;
+    TimeBox { accessible-label: root.hour-label; model: root.hours; current-index: root.h; selected(v) => { root.hour(v); } }
+    TimeBox { accessible-label: root.minute-label; model: root.minutes; current-index: root.m; selected(v) => { root.minute(v); } }
+}
+
 // Days and times, one box for each.
 component ScheduleEditor inherits VerticalLayout {
     in property <[SchedRow]> rows;
@@ -198,10 +227,10 @@ component ScheduleEditor inherits VerticalLayout {
         border-color: Look.card-border;
         background: Look.page;
         VerticalLayout {
-            padding: 10px;
+            padding: Look.window-width < 900px ? 6px : 10px;
             spacing: 8px;
             HorizontalLayout {
-                spacing: 3px;
+                spacing: Look.window-width < 900px ? 2px : 3px;
                 for d[k] in r.days: DayButton { text: root.letters[k]; day: root.names[k]; on: d; toggled => { root.day(i, k); } }
                 Rectangle { horizontal-stretch: 1; }
                 if !root.need-one || root.rows.length > 1: Rectangle {
@@ -215,14 +244,28 @@ component ScheduleEditor inherits VerticalLayout {
                     rm := TouchArea { clicked => { root.remove(i); } }
                 }
             }
-            HorizontalLayout {
+            if Look.window-width >= 900px: HorizontalLayout {
                 alignment: start;
                 spacing: 4px;
-                TimeBox { accessible-label: "From Hour"; model: root.hours; current-index: r.start-h; selected(v) => { root.time(i, 0, v); } }
-                TimeBox { accessible-label: "From Minute"; model: r.start-minutes; current-index: r.start-m; selected(v) => { root.time(i, 1, v); } }
+                TimePair { hour-label: "From Hour"; minute-label: "From Minute"; hours: root.hours; minutes: r.start-minutes; h: r.start-h; m: r.start-m; hour(v) => { root.time(i, 0, v); } minute(v) => { root.time(i, 1, v); } }
                 Text { text: "to"; color: Look.text; vertical-alignment: center; }
-                TimeBox { accessible-label: "To Hour"; model: root.hours; current-index: r.end-h; selected(v) => { root.time(i, 2, v); } }
-                TimeBox { accessible-label: "To Minute"; model: r.end-minutes; current-index: r.end-m; selected(v) => { root.time(i, 3, v); } }
+                TimePair { hour-label: "To Hour"; minute-label: "To Minute"; hours: root.hours; minutes: r.end-minutes; h: r.end-h; m: r.end-m; hour(v) => { root.time(i, 2, v); } minute(v) => { root.time(i, 3, v); } }
+            }
+            // (narrow: the end goes below the start)
+            if Look.window-width < 900px: VerticalLayout {
+                spacing: 4px;
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 4px;
+                    Text { width: 36px; text: "From"; color: Look.text; vertical-alignment: center; }
+                    TimePair { hour-label: "From Hour"; minute-label: "From Minute"; hours: root.hours; minutes: r.start-minutes; h: r.start-h; m: r.start-m; hour(v) => { root.time(i, 0, v); } minute(v) => { root.time(i, 1, v); } }
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 4px;
+                    Text { width: 36px; text: "To"; color: Look.text; vertical-alignment: center; }
+                    TimePair { hour-label: "To Hour"; minute-label: "To Minute"; hours: root.hours; minutes: r.end-minutes; h: r.end-h; m: r.end-m; hour(v) => { root.time(i, 2, v); } minute(v) => { root.time(i, 3, v); } }
+                }
             }
             if r.note != "": Hint { text: r.note; }
         }
@@ -274,10 +317,10 @@ export component SettingsWindow inherits Window {
     changed width => { Look.window-width = self.width; }
     init => { Look.window-width = self.width; }
     title: "Porchlight Settings";
-    preferred-width: 980px;
-    preferred-height: 700px;
-    min-width: 820px;
-    min-height: 520px;
+    preferred-width: 1040px;
+    preferred-height: 760px;
+    min-width: 780px;
+    min-height: 480px;
     background: Look.page;
 
     in-out property <int> page: 0;
@@ -401,9 +444,16 @@ export component SettingsWindow inherits Window {
     callback hotkey-pressed(int) -> bool;
     callback hotkey-off(int);
 
+    // the settings file, on General
+    in property <string> autostart-problem;
+    in property <string> file-status;
+    in property <bool> file-bad;
+    callback export-settings();
+    callback import-settings();
+
     // updates
     in-out property <int> update-mode;
-    in-out property <int> update-channel;
+    in-out property <bool> update-betas;
     in property <string> update-status;
     in property <string> update-notes;
     in property <bool> update-ready;
@@ -414,10 +464,8 @@ export component SettingsWindow inherits Window {
 
     // about
     in property <string> version;
-    in property <string> about-status;
-    callback export-settings();
-    callback import-settings();
     callback open-log-folder();
+    callback open-link(string);
     callback open-issues();
     callback open-licenses();
 
@@ -465,12 +513,12 @@ export component SettingsWindow inherits Window {
                     }
                 }
                 NavItem { icon: "\u{E968}"; text: "Connection"; selected: root.page == 0; clicked => { root.page = 0; } }
-                NavItem { icon: "\u{E713}"; text: "General"; selected: root.page == 8; clicked => { root.page = 8; } }
-                NavItem { icon: "\u{E790}"; text: "Appearance"; selected: root.page == 3; clicked => { root.page = 3; } }
                 NavItem { icon: "\u{EA8F}"; text: "Alert Rules"; selected: root.page == 1; clicked => { root.page = 1; } }
                 NavItem { icon: "\u{E737}"; text: "Camera Windows"; selected: root.page == 2; clicked => { root.page = 2; } }
                 NavItem { icon: "\u{E717}"; text: "Doorbell and Audio"; selected: root.page == 4; clicked => { root.page = 4; } }
-                NavItem { icon: "\u{E765}"; text: "Hotkeys"; selected: root.page == 5; clicked => { root.page = 5; } }
+                NavItem { icon: "\u{E765}"; text: "Shortcuts"; selected: root.page == 5; clicked => { root.page = 5; } }
+                NavItem { icon: "\u{E713}"; text: "General"; selected: root.page == 8; clicked => { root.page = 8; } }
+                NavItem { icon: "\u{E790}"; text: "Appearance"; selected: root.page == 3; clicked => { root.page = 3; } }
                 NavItem { icon: "\u{E895}"; text: "Updates"; selected: root.page == 6; clicked => { root.page = 6; } }
                 NavItem { icon: "\u{E946}"; text: "About"; selected: root.page == 7; clicked => { root.page = 7; } }
                 Rectangle {}
@@ -505,7 +553,7 @@ export component SettingsWindow inherits Window {
                         HorizontalLayout {
                             padding: 20px;
                             spacing: 18px;
-                            Image { source: Look.app-icon; width: 48px; height: 48px; y: 0; }
+                            VerticalLayout { alignment: start; Image { source: Look.app-icon; width: 48px; height: 48px; } }
                             VerticalLayout {
                                 spacing: 6px;
                                 Text { text: "Welcome to Porchlight"; font-size: 18px; font-weight: 600; color: Look.text; }
@@ -612,6 +660,7 @@ export component SettingsWindow inherits Window {
                         control-width: 120px;
                         Switch { checked <=> root.autostart; toggled => { root.set-autostart(self.checked); } }
                     }
+                    if root.autostart-problem != "": Text { text: root.autostart-problem; wrap: word-wrap; color: Look.bad; }
                     Rectangle { height: 10px; }
                     SectionTitle { text: "Snapshots"; }
                     SettingCard {
@@ -665,15 +714,32 @@ export component SettingsWindow inherits Window {
                         control-width: 120px;
                         Switch { checked <=> root.quiet-doorbell; toggled => { root.save-general(); } }
                     }
+                    Rectangle { height: 10px; }
+                    SectionTitle { text: "Settings File"; }
+                    Hint { text: "A file with everything you set here. Keep it as a backup, or load it on another PC. The API key, the password and the remembered certificates are not in it."; }
+                    SettingCard {
+                        icon: "\u{E8C8}";
+                        title: "Settings File";
+                        description: "Loading one replaces what is set up here. Your saved API key and password are kept";
+                        control-width: 250px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button { text: "Save to a File"; clicked => { root.export-settings(); } }
+                            Button { text: "Load a File"; clicked => { root.import-settings(); } }
+                        }
+                    }
+                    if root.file-status != "": Text { text: root.file-status; wrap: word-wrap; color: root.file-bad ? Look.bad : Look.text-dim; }
                 }
             }
 
             if root.page == 1: HorizontalLayout {
-                padding: 28px;
+                // (a narrow window needs the room for the days and times of a rule)
+                padding: Look.window-width < 900px ? 16px : 28px;
+                padding-left: Look.window-width < 900px ? 20px : 28px;
                 padding-top: 20px;
-                spacing: 20px;
+                spacing: Look.window-width < 900px ? 12px : 20px;
                 VerticalLayout {
-                    width: Look.window-width < 900px ? 200px : 270px;
+                    width: Look.window-width < 900px ? 218px : 270px;
                     spacing: 8px;
                     PageTitle { text: "Alert Rules"; }
                     Hint { text: "Checked from the top; the first rule that matches an alert decides what happens."; }
@@ -732,7 +798,7 @@ export component SettingsWindow inherits Window {
                                 spacing: 10px;
                                 HorizontalLayout {
                                     spacing: 12px;
-                                    LineEdit { text <=> root.r-name; placeholder-text: "Rule name"; edited => { root.save-rule(); } }
+                                    LineEdit { min-width: 60px; text <=> root.r-name; placeholder-text: "Rule name"; edited => { root.save-rule(); } }
                                     Switch { accessible-label: "Rule On"; checked <=> root.r-enabled; toggled => { root.save-rule(); } }
                                     Button { text: "Test"; clicked => { root.test-rule(); } }
                                 }
@@ -826,8 +892,8 @@ export component SettingsWindow inherits Window {
                     Rectangle { height: 6px; }
                     SettingCard {
                         icon: "\u{E7F4}";
-                        title: "Open Windows On";
-                        description: "While it is off or unplugged, they open on the primary monitor";
+                        title: "Open On";
+                        description: "While it is off or unplugged, the primary monitor is used";
                         control-width: 280px; fill: true;
                         ComboBox { model: root.monitors; current-index <=> root.monitor-index; selected => { root.save-popups(); } }
                     }
@@ -840,7 +906,7 @@ export component SettingsWindow inherits Window {
                     }
                     SettingCard {
                         icon: "\u{E740}";
-                        title: "Window Width";
+                        title: "Width";
                         description: "In pixels. Doorbells open narrower and taller. A window you resize keeps its size until you close it.";
                         control-width: 180px; fill: true;
                         SpinBox { minimum: 240; maximum: 1600; value <=> root.popup-width; edited => { root.save-popups(); } }
@@ -883,7 +949,7 @@ export component SettingsWindow inherits Window {
                     SettingCard {
                         icon: "\u{E793}";
                         title: "Theme";
-                        description: root.theme-index == 0 ? "Light or dark, as set in Windows" : "For Settings, the tray panel and the camera windows";
+                        description: root.theme-index == 0 ? "Light or dark, as set in Windows" : "For all windows of Porchlight";
                         control-width: 200px; fill: true;
                         ComboBox { model: ["Follow Windows", "Light", "Dark"]; current-index <=> root.theme-index; selected => { root.save-appearance(); } }
                     }
@@ -906,7 +972,7 @@ export component SettingsWindow inherits Window {
                     Hint { text: "Used in the notification area, on Porchlight's windows and shortcuts, and on the taskbar."; }
                     Card {
                         // preview: large, and at notification area size on a light and a dark taskbar
-                        height: 92px;
+                        min-height: 92px;
                         HorizontalLayout {
                             padding: 18px;
                             spacing: 18px;
@@ -916,7 +982,7 @@ export component SettingsWindow inherits Window {
                                 alignment: center;
                                 spacing: 2px;
                                 Text { text: root.icons[root.icon-index].name; color: Look.text; font-size: 16px; font-weight: 600; }
-                                Text { text: "In the notification area"; color: Look.text-dim; font-size: 12px; }
+                                Text { text: "Dot: green when connected, orange while connecting, red when not connected"; wrap: word-wrap; color: Look.text-dim; font-size: 12px; }
                             }
                             for bar in [#eef1f5, #1c1f24]: VerticalLayout {
                                 alignment: center;
@@ -1084,7 +1150,7 @@ export component SettingsWindow inherits Window {
                     padding-top: 20px;
                     spacing: 6px;
                     alignment: start;
-                    PageTitle { text: "Hotkeys"; }
+                    PageTitle { text: "Shortcuts"; }
                     Hint { text: "Work from any app. Click a box and press the keys you want, such as Ctrl+Alt+D. Esc leaves it as it was."; }
                     Rectangle { height: 6px; }
                     SettingCard { icon: "\u{E894}"; title: "Close Alert Windows"; control-width: 280px; fill: true; HotkeyBox { label: "Close Alert Windows"; keys: root.hk-dismiss; listening(on) => { root.hotkey-listening(on); } pressed => { return root.hotkey-pressed(0); } off => { root.hotkey-off(0); } } }
@@ -1167,13 +1233,13 @@ export component SettingsWindow inherits Window {
                         ComboBox { model: ["Automatically", "Ask Me First", "Never Check"]; current-index <=> root.update-mode; selected => { root.save-updates(); } }
                     }
                     SettingCard {
-                        icon: "\u{E9D9}";
-                        title: "Channel";
-                        description: "Pre-releases get new features first";
-                        control-width: 220px; fill: true;
-                        ComboBox { model: ["Stable Releases", "Pre-Releases Too"]; current-index <=> root.update-channel; selected => { root.save-updates(); } }
+                        icon: "\u{E8EC}";
+                        title: "Also Offer Beta Versions";
+                        description: "Betas bring new features early and may still have rough edges. You get finished versions either way.";
+                        control-width: 120px;
+                        Switch { checked <=> root.update-betas; accessible-label: "Also Offer Beta Versions"; toggled => { root.save-updates(); } }
                     }
-                    Hint { text: "Updates come from Porchlight's releases on GitHub. Every download is checked against its SHA-256 and the Porchlight release signature before it is installed."; }
+                    Hint { text: "Updates come from Porchlight's releases on GitHub. Each one is checked against Porchlight's release signature before it is installed."; }
                 }
             }
 
@@ -1198,35 +1264,17 @@ export component SettingsWindow inherits Window {
                             spacing: 16px;
                             Image { source: Look.app-icon; width: 48px; height: 48px; }
                             VerticalLayout {
+                                horizontal-stretch: 1;
                                 alignment: center;
                                 spacing: 2px;
                                 Text { text: "Porchlight " + root.version; color: Look.text; font-size: 16px; font-weight: 600; }
                                 Text { text: "Pops up UniFi Protect cameras when something happens. Talks only to your console and, for updates, to GitHub. No cloud, no telemetry."; wrap: word-wrap; color: Look.text-dim; }
+                                Text { text: "Copyright © 2026 Zehner Software and contributors"; wrap: word-wrap; color: Look.text-dim; font-size: 12px; }
                             }
+                            VerticalLayout { alignment: center; Button { text: "Source Code"; clicked => { root.open-link("https://github.com/bakedleo/Porchlight"); } } }
                         }
                     }
                     Rectangle { height: 6px; }
-                    SettingCard {
-                        icon: "\u{EDE1}";
-                        title: "Export Settings";
-                        description: "Move settings to another PC. The API key and password are not exported.";
-                        control-width: 120px;
-                        Button { text: "Export"; clicked => { root.export-settings(); } }
-                    }
-                    SettingCard {
-                        icon: "\u{E8B5}";
-                        title: "Import Settings";
-                        description: "Your saved API key and password are kept";
-                        control-width: 120px;
-                        Button { text: "Import"; clicked => { root.import-settings(); } }
-                    }
-                    SettingCard {
-                        icon: "\u{E9F9}";
-                        title: "Logs";
-                        description: "Useful when something does not work. They never contain your key or password.";
-                        control-width: 120px;
-                        Button { text: "Open Folder"; clicked => { root.open-log-folder(); } }
-                    }
                     SettingCard {
                         icon: "\u{ED15}";
                         title: "Report a Problem";
@@ -1235,20 +1283,25 @@ export component SettingsWindow inherits Window {
                         Button { text: "Report"; clicked => { root.open-issues(); } }
                     }
                     SettingCard {
+                        icon: "\u{E9F9}";
+                        title: "Logs";
+                        description: "Useful when something doesn't work. They never contain your key or password.";
+                        control-width: 120px;
+                        Button { text: "Open Folder"; clicked => { root.open-log-folder(); } }
+                    }
+                    SettingCard {
                         icon: "\u{E8A5}";
                         title: "Licenses";
-                        description: "Porchlight's own license, and those of the video player and the libraries in it";
+                        description: "Porchlight's own license, and those of everything in it";
                         control-width: 120px;
                         Button { text: "Open"; clicked => { root.open-licenses(); } }
                     }
-                    Text { text: root.about-status; wrap: word-wrap; color: Look.text; }
-                    Text { text: "Porchlight is not made or endorsed by Ubiquiti. UniFi and UniFi Protect are trademarks of Ubiquiti Inc."; wrap: word-wrap; color: Look.text-dim; }
-                    Rectangle { height: 6px; }
-                    // Slint's licence asks for this
-                    HorizontalLayout {
-                        alignment: start;
-                        AboutSlint { width: 184px; }
-                    }
+                    Rectangle { height: 10px; }
+                    SectionTitle { text: "Credits"; }
+                    CreditCard { icon: "\u{E714}"; title: "mpv"; description: "By the mpv developers. Plays the live video"; link: "https://mpv.io"; open(to) => { root.open-link(to); } }
+                    CreditCard { slint-logo: true; title: "Slint"; description: "By its developers. Draws the windows of this app"; link: "https://slint.dev"; open(to) => { root.open-link(to); } }
+                    Rectangle { height: 2px; }
+                    Hint { text: "Porchlight is not made or endorsed by Ubiquiti. UniFi and UniFi Protect are trademarks of Ubiquiti Inc."; }
                 }
             }
         }

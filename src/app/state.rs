@@ -13,12 +13,14 @@ use crate::app::tray::{self, MenuItem, Status};
 use crate::app::popupstack;
 use crate::app::ui_queue::{post, stack_seen, Cmd, StackInfo, STACK, WIN_RECTS, WORK_AREAS};
 use crate::app::updater::{self, UpdateMsg};
+use porchlight::core::address::clean_address;
 use porchlight::core::clip::{clip_range, ClipData};
 use porchlight::core::events::{AlertChange, AlertRuns, EventEngine, Left};
 use porchlight::core::lifecycle::{PopupLife, Tick};
 use porchlight::core::misc::{parse_hotkey, History, HistoryEntry, MISSED, RINGING};
 use porchlight::core::model::{AlertType, Camera, ProtectEvent};
 use porchlight::core::placement::{self, MoveOutcome, PopupSlot, Rect};
+use porchlight::core::problem::Problem;
 use porchlight::core::rules::{match_rule, Action, Rule, ScheduleWindow, StreamQuality};
 use porchlight::core::settings::{Settings, UpdateChannel, UpdateMode};
 use porchlight::core::shared_stack::{self, Member, Values};
@@ -297,9 +299,9 @@ impl App {
         self.hotkey_status = if !bad.is_empty() {
             bad.join("\n")
         } else if keys.is_empty() {
-            "No hotkeys are set.".into()
+            "No shortcuts are set.".into()
         } else {
-            "Hotkeys are active.".into()
+            "Shortcuts are active.".into()
         };
     }
 
@@ -443,17 +445,17 @@ impl App {
         match m {
             ToUi::Status(s) => {
                 let (st, tip) = match &s {
-                    ConnStatus::Connected { address, api } => (Status::Connected, format!("Porchlight - connected to {address} ({api})")),
-                    ConnStatus::Connecting { attempt } if *attempt <= 1 => (Status::Connecting, "Porchlight - connecting...".to_string()),
-                    ConnStatus::Connecting { .. } => (Status::Connecting, "Porchlight - reconnecting...".to_string()),
-                    ConnStatus::Error(e) => (Status::Error, format!("Porchlight - {e}")),
-                    ConnStatus::NotConfigured => (Status::Error, "Porchlight - not set up yet (click to set up)".to_string()),
+                    ConnStatus::Connected { .. } if self.settings.snooze.all.is_some() => (Status::Connected, "Alerts snoozed".to_string()),
+                    ConnStatus::Connected { address, .. } => (Status::Connected, format!("Connected to {}", clean_address(address))),
+                    ConnStatus::Connecting { attempt } if *attempt <= 1 => (Status::Connecting, "Connecting…".to_string()),
+                    ConnStatus::Connecting { .. } => (Status::Connecting, "Reconnecting…".to_string()),
+                    ConnStatus::Error(e) => (Status::Error, e.to_string()),
+                    ConnStatus::NotConfigured => (Status::Error, "Not set up yet (click to set up)".to_string()),
                 };
                 if s == ConnStatus::NotConfigured && self.status != ConnStatus::NotConfigured && !self.args.demo {
                     // first start: show settings
                 }
-                let tip = if self.settings.snooze.all.is_some() { format!("{tip} - alerts snoozed") } else { tip };
-                tray::set_status(st, &tip);
+                tray::set_status(st, &format!("Porchlight\n{tip}"));
                 let connected = matches!(s, ConnStatus::Connected { .. });
                 self.status = s;
                 self.refresh_settings_status();
@@ -922,7 +924,7 @@ impl App {
         let data = std::sync::Arc::new(ClipData::default());
         let clip = camview::Clip { data: data.clone(), small: None, from, to, label: clip_label(when_ms) };
         let (id, _) = self.open_window_for(camera, true, true, StreamQuality::Medium, Some(clip), place);
-        self.with_view(id, |v| v.set_notice(Some("Getting the recording...".into())));
+        self.with_view(id, |v| v.set_notice(Some("Getting the recording…".into())));
         self.recordings.fetch(&self.client, id, camera, from, to, &data);
     }
 
@@ -1195,7 +1197,7 @@ impl App {
                 v.play(&p.url);
             }
             // asked again when the console is back
-            Err(_) if !connected => v.set_notice(Some("Waiting for the console...".into())),
+            Err(_) if !connected => v.set_notice(Some("Waiting for the console…".into())),
             Err(e) => {
                 let n = v.ask_again.map(|(_, n)| n).unwrap_or(0);
                 v.ask_again = Some((mono_ms() + (5000u64 << n.min(4)).min(60_000), n + 1));
@@ -1283,7 +1285,7 @@ impl App {
                 }
                 v.quality = q;
                 v.show_toast(&format!("{} quality", q.label()), 1500);
-                v.set_notice(Some("Switching stream...".into()));
+                v.set_notice(Some("Switching stream…".into()));
                 true
             })
             .unwrap_or(false);
@@ -1469,7 +1471,7 @@ impl App {
             let paused = self.with_view(id, |v| v.surface.as_ref().and_then(|s| s.clip.as_ref()).map(|c| c.paused || c.ended)).flatten().unwrap_or(false);
             let items = vec![
                 it(M_VIEW + 11, if paused { "Play\tSpace" } else { "Pause\tSpace" }, false),
-                it(M_VIEW + 12, "Save Clip...", false),
+                it(M_VIEW + 12, "Save Clip…", false),
                 it(M_VIEW, "Take Snapshot\tS", false),
                 it(M_VIEW + 1, "Full Screen\tF", fs),
                 it(M_VIEW + 2, "Sound\tM", !muted),
@@ -2087,7 +2089,7 @@ impl App {
             .collect();
         let (status, status_kind) = match &self.status {
             ConnStatus::Connected { address, .. } => {
-                let host = address.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_string();
+                let host = clean_address(address);
                 let n = self.cameras.iter().filter(|c| c.connected).count();
                 (format!("{n} of {} cameras online · {host}", self.cameras.len()), StatusKind::Ok)
             }
@@ -2320,8 +2322,7 @@ impl App {
                 self.update.ready = Some((version, notes));
             }
             UpdateMsg::Failed(e) => {
-                log::warn!("update check: {e}");
-                self.update.status = format!("Update check failed: {e}");
+                self.update.status = e.text("Porchlight");
                 self.update.install_when_ready = false;
             }
         }
@@ -2388,7 +2389,8 @@ impl App {
                 self.apply_hotkeys();
                 let s = self.status.clone();
                 self.on_client(ToUi::Status(s));
-                self.update.status = format!("Update failed: {e:#}");
+                log::error!("update {version}: {e:#}");
+                self.update.status = Problem::of(&e).text("Porchlight");
                 tray::notify("Update Failed", &self.update.status.clone());
             }
         }

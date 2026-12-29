@@ -10,6 +10,11 @@ from, and it talks only to your console and, for updates, to GitHub.
 
 **[Download](https://github.com/bakedleo/Porchlight/releases/latest)** · [Setup](#setup) · [Updates](#updates) · [Building](#building) · [Known limits](#known-limits)
 
+<a href="https://slint.dev"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/MadeWithSlint-logo-dark.svg">
+  <img src="docs/MadeWithSlint-logo-light.svg" alt="Made with Slint" height="60">
+</picture></a>
+
 Porchlight is not made or endorsed by Ubiquiti. UniFi and UniFi Protect are trademarks of Ubiquiti Inc.
 
 <p>
@@ -122,9 +127,9 @@ Porchlight is not made or endorsed by Ubiquiti. UniFi and UniFi Protect are trad
   Start menu and desktop shortcuts. (The program file itself keeps the Original icon, so Task
   Manager shows that one.) Start's *Recently added* entry may show
   an earlier icon, probably until you next sign in to Windows; an app cannot refresh it.
-  Colors are neutral with your Windows accent color; you can pick the color scheme of any icon, or have the colors match the icon you pick.
-- **Hotkeys** that work from any app, to close alert windows, snooze alerts, and answer the
-  doorbell. None are set at first; choose yours in *Settings → Hotkeys* by pressing the keys.
+  The *Windows Accent* colors are neutral with your Windows accent color; you can pick the color scheme of any icon, or have the colors match the icon you pick.
+- **Shortcuts** that work from any app, to close alert windows, snooze alerts, and answer the
+  doorbell. None are set at first; choose yours in *Settings → Shortcuts* by pressing the keys.
 - An option to start with Windows.
 - **Secure by default**: the console certificate is pinned the first time Porchlight connects
   (trust on first use). The API key is stored encrypted for your Windows account (DPAPI).
@@ -146,8 +151,8 @@ Porchlight is not made or endorsed by Ubiquiti. UniFi and UniFi Protect are trad
    [releases page](https://github.com/bakedleo/Porchlight/releases) and run it.
    - It installs for your Windows account only, so it needs no admin rights. The install
      folder is `%LocalAppData%\Programs\Porchlight`.
-   - It adds a Start menu shortcut, an optional desktop shortcut, and a *Start Porchlight when
-     Windows starts* option (on by default; the same setting as in *Settings → General*).
+   - It adds a Start menu shortcut, an optional desktop shortcut, and a *Start with Windows*
+     option (on by default; the same setting as in *Settings → General*).
    - You can uninstall it from *Settings → Apps*. The uninstaller asks whether to keep your
      settings.
    - The installer and `Porchlight.exe` are signed by *Zehner Software* with a self-signed
@@ -195,7 +200,7 @@ Porchlight does not use UniFi's cloud relay.
 | Log, alert history, saved detections, update downloads | `%LocalAppData%\Porchlight` |
 | Snapshots | `Pictures\Porchlight`, or the folder you pick in *Settings → General* |
 
-*About → Export Settings* writes a copy without the API key, password and pinned certificates.
+*Settings → General → Settings File* saves a copy without the API key, password and pinned certificates, and loads one.
 
 ## Updates
 
@@ -209,7 +214,7 @@ and every 6 hours. Before installing anything it checks three things:
 *Check Now* in *Settings → Updates* only looks for an update and shows what is new; *Update Now*
 installs it. With automatic updates, Porchlight installs one by itself when no alert window,
 call, menu, settings or history window is open. It then restarts, and if the new version does not start properly it puts the old one back and skips that version. In *Settings → Updates*
-choose automatic, notify only, or off, and stable or pre-release.
+choose to install automatically, to be asked first, or never to check, and whether beta versions are offered too.
 
 ## Command line
 

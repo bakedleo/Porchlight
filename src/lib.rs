@@ -14,6 +14,7 @@ pub mod core {
     pub mod panel;
     pub mod monitor;
     pub mod placement;
+    pub mod problem;
     pub mod protect;
     pub mod rules;
     pub mod settings;

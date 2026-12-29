@@ -2,10 +2,12 @@
 #   tools/release.ps1 -Notes notes.md              version from Cargo.toml; "-mN" versions go out as pre-releases
 #   tools/release.ps1 -Notes notes.md -DryRun      build, zip and sign only (dist\)
 #   tools/release.ps1 -Notes notes.md -NoGitHub    git.szehner.com only; tools/github-upload.ps1 does the rest later
+#   tools/release.ps1 -Notes notes.md -Pre         goes out as a pre-release whatever the version is called; take the
+#                                                  mark off on both sites once an older copy has updated itself to it
 # Run with PowerShell 7 (pwsh). Needs: the release key (tools/release-key.ps1 -New, once), the
 # code-signing certificate (tools/codesign.ps1), libmpv-2.dll in ..\porchlight-deps\mpv,
 # the Forgejo token in ~/.ssh/forgejo_claude.token (never printed) and the GitHub token (tools/github-upload.ps1 -SetToken).
-param([Parameter(Mandatory)] [string]$Notes, [switch]$DryRun, [switch]$NoGitHub, [string]$MpvDir)
+param([Parameter(Mandatory)] [string]$Notes, [switch]$DryRun, [switch]$NoGitHub, [switch]$Pre, [string]$MpvDir)
 $ErrorActionPreference = "Stop"
 $repo = Resolve-Path (Join-Path $PSScriptRoot "..")
 Set-Location $repo
@@ -13,8 +15,8 @@ if (-not $MpvDir) { $MpvDir = Join-Path $repo "..\porchlight-deps\mpv" }
 
 $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
 $tag = "v$version"
-$pre = $version.Contains("-")
-Write-Host "Porchlight $version ($(if ($pre) { 'pre-release' } else { 'release' }))"
+$isPre = $Pre -or $version.Contains("-")
+Write-Host "Porchlight $version ($(if ($isPre) { 'pre-release' } else { 'release' }))"
 
 & (Join-Path $PSScriptRoot "codesign.ps1") -Show  # stops here, before the long build, when the certificate is missing
 
@@ -116,7 +118,7 @@ $body = @{
     target_commitish = "main"
     name             = "Porchlight $version"
     body             = [IO.File]::ReadAllText((Resolve-Path $Notes))
-    prerelease       = $pre
+    prerelease       = $isPre
     draft            = $false
 } | ConvertTo-Json
 $rel = Invoke-RestMethod -Method Post -Uri "$api/releases" -Headers $headers -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($body))

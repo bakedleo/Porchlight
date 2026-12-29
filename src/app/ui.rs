@@ -55,6 +55,7 @@ pub enum UiAct {
     Import,
     OpenLogFolder,
     OpenIssues,
+    OpenLink(String),
     OpenLicenses,
     SettingsClosed,
     HistoryOpen(String, i64),
@@ -107,8 +108,8 @@ fn ask_file(w: &SettingsWindow, what: PickFor) {
         let p = match what {
             PickFor::Chime => sys::file_dialog(owner, false, "Choose a Sound", SOUNDS, ""),
             PickFor::Ring => sys::file_dialog(owner, false, "Choose a Ring Sound", SOUNDS, ""),
-            PickFor::Export => sys::file_dialog(owner, true, "Export Settings", SETTINGS, "porchlight-settings.json"),
-            PickFor::Import => sys::file_dialog(owner, false, "Import Settings", SETTINGS, ""),
+            PickFor::Export => sys::file_dialog(owner, true, "Save to a File", SETTINGS, "porchlight-settings.json"),
+            PickFor::Import => sys::file_dialog(owner, false, "Load a File", SETTINGS, ""),
             PickFor::Snapshots => sys::folder_dialog(owner, "Save Snapshots To"),
         };
         DIALOG.store(false, SeqCst);
@@ -239,7 +240,7 @@ impl App {
             w.global::<Look>().set_icon_font(s(crate::app::overlay::icon_face()));
             wire_settings(&w);
             w.set_icons(ModelRc::new(VecModel::from(ICONS.iter().map(|i| IconTile { name: s(i.name), image: icon_image(i, 96) }).collect::<Vec<_>>())));
-            w.set_scheme_names(strings(std::iter::once("Default").chain(ICONS.iter().map(|i| i.name)).map(String::from).collect()));
+            w.set_scheme_names(strings(std::iter::once("Windows Accent").chain(ICONS.iter().map(|i| i.name)).map(String::from).collect()));
             self.settings_win = Some(w);
             self.fill_settings();
         } else {
@@ -296,7 +297,7 @@ impl App {
             UpdateMode::Off => 2,
         });
         self.monitor_rows = show_monitors(w, &st.windows);
-        w.set_update_channel(if st.updates.channel == UpdateChannel::PreRelease { 1 } else { 0 });
+        w.set_update_betas(st.updates.channel == UpdateChannel::PreRelease);
         w.set_version(s(porchlight::VERSION));
         w.set_autostart(sys::autostart_enabled());
         w.set_snapshot_dir(s(&st.snapshot_dir));
@@ -575,9 +576,9 @@ impl App {
             ConnStatus::NotConfigured => "Not set up yet.".to_string(),
             ConnStatus::Connecting { attempt } => {
                 if *attempt <= 1 {
-                    "Connecting...".to_string()
+                    "Connecting…".to_string()
                 } else {
-                    format!("Reconnecting (attempt {attempt})...")
+                    format!("Reconnecting (attempt {attempt})…")
                 }
             }
             ConnStatus::Connected { address, api } => format!("Connected to {address} using the {api}. {} cameras.", self.cameras.len()),
@@ -616,7 +617,7 @@ impl App {
             st = "Not checked yet.".into();
         }
         if self.update.checking {
-            st = if self.update.install_when_ready { "Downloading the update. Porchlight restarts when it is done." } else { "Checking..." }.into();
+            st = if self.update.install_when_ready { "Downloading the update. Porchlight restarts when it is done." } else { "Checking…" }.into();
         }
         w.set_update_busy(self.update.checking);
         w.set_update_status(s(&st));
@@ -985,7 +986,7 @@ impl App {
                     2 => UpdateMode::Off,
                     _ => UpdateMode::Automatic,
                 };
-                self.settings.updates.channel = if w.get_update_channel() == 1 { UpdateChannel::PreRelease } else { UpdateChannel::Stable };
+                self.settings.updates.channel = if w.get_update_betas() { UpdateChannel::PreRelease } else { UpdateChannel::Stable };
                 self.save();
             }
             UiAct::CheckUpdates => {
@@ -998,10 +999,7 @@ impl App {
                 let r = sys::set_autostart(on);
                 if let Some(w) = &self.settings_win {
                     w.set_autostart(sys::autostart_enabled());
-                    w.set_about_status(s(&match r {
-                        Ok(()) => if on { "Porchlight starts with Windows." } else { "Porchlight no longer starts with Windows." }.to_string(),
-                        Err(e) => format!("Could not change it: {e:#}"),
-                    }));
+                    w.set_autostart_problem(s(&r.err().map(|e| format!("Could not change it: {e:#}")).unwrap_or_default()));
                 }
             }
             UiAct::Export => {
@@ -1016,6 +1014,7 @@ impl App {
                 }
             }
             UiAct::OpenLogFolder => sys::open_url(&sys::data_dir().display().to_string()),
+            UiAct::OpenLink(to) => sys::open_url(&to),
             UiAct::OpenIssues => sys::open_url(porchlight::core::update::ISSUES_URL),
             UiAct::OpenLicenses => sys::open_in_notepad(&sys::exe_dir().join("LICENSE")),
             UiAct::SettingsClosed => {
@@ -1113,19 +1112,23 @@ impl App {
                 self.save();
             }
             PickFor::Export => {
-                w.set_about_status(s(&match std::fs::write(&p, self.settings.export_json()) {
-                    Ok(()) => format!("Exported to {path} (without the API key or password)."),
-                    Err(e) => format!("Export failed: {e}"),
+                let done = std::fs::write(&p, self.settings.export_json());
+                w.set_file_bad(done.is_err());
+                w.set_file_status(s(&match done {
+                    Ok(()) => format!("Saved to {path}."),
+                    Err(e) => format!("The file cannot be written: {e}"),
                 }));
             }
             PickFor::Import => {
                 let r = std::fs::read_to_string(&p).map_err(anyhow::Error::from).and_then(|t| self.settings.import_json(&t));
+                let bad = r.is_err();
                 let msg = match r {
                     Ok(new) => self.import(new),
-                    Err(e) => format!("Import failed: {e:#}"),
+                    Err(e) => format!("The file cannot be loaded: {e:#}"),
                 };
                 if let Some(w) = &self.settings_win {
-                    w.set_about_status(s(&msg));
+                    w.set_file_bad(bad);
+                    w.set_file_status(s(&msg));
                 }
             }
         }
@@ -1146,9 +1149,9 @@ impl App {
         self.refresh_history();
         let c = &self.settings.connection;
         if !c.username.is_empty() && c.password_enc.is_empty() {
-            format!("Imported. The password of {} is still needed: enter it under Connection.", c.username)
+            format!("Loaded. The password of {} is still needed: enter it under Connection.", c.username)
         } else {
-            "Imported. Your saved API key and password were kept.".to_string()
+            "Loaded. Your saved API key and password were kept.".to_string()
         }
     }
 
@@ -1266,6 +1269,7 @@ fn wire_settings(w: &SettingsWindow) {
     w.on_import_settings(|| q(UiAct::Import));
     w.on_open_log_folder(|| q(UiAct::OpenLogFolder));
     w.on_open_issues(|| q(UiAct::OpenIssues));
+    w.on_open_link(|to| q(UiAct::OpenLink(to.to_string())));
     w.on_open_licenses(|| q(UiAct::OpenLicenses));
     w.on_browse_snapshots(|| q(UiAct::BrowseSnapshots));
     w.on_open_snapshots(|| q(UiAct::OpenSnapshots));

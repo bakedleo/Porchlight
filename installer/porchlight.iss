@@ -38,7 +38,7 @@ UninstallDisplayIcon={app}\Porchlight.exe
 UninstallDisplayName=Porchlight
 Compression=lzma2/max
 SolidCompression=yes
-WizardStyle=modern
+WizardStyle=modern dynamic
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
@@ -59,7 +59,7 @@ YesRadio=&Yes, Restart the Computer Now
 NoRadio=&No, I Will Restart the Computer Later
 
 [Tasks]
-Name: "startup"; Description: "Start Porchlight When Windows Starts"; GroupDescription: "Options:"
+Name: "startup"; Description: "Start with Windows"; GroupDescription: "Options:"
 Name: "desktopicon"; Description: "Create a Desktop Shortcut"; GroupDescription: "Options:"; Flags: unchecked
 
 [Files]

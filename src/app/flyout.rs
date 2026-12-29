@@ -157,7 +157,7 @@ fn inside(r: &RECT, x: i32, y: i32) -> bool {
 }
 
 fn lay(n: usize, s: f32, max_h: i32, setup: bool) -> Lay {
-    let w = px(360.0, s);
+    let w = px(384.0, s);
     let pad = px(14.0, s);
     let header_h = px(60.0, s);
     let all_top = header_h;
@@ -178,7 +178,7 @@ fn lay(n: usize, s: f32, max_h: i32, setup: bool) -> Lay {
     let fb_h = px(36.0, s);
     let fy = footer_top + (footer_h - fb_h) / 2;
     let gap = px(4.0, s);
-    let qw = px(66.0, s);
+    let qw = px(120.0, s);
     let edge = px(8.0, s);
     let half = (w - 2 * edge - 2 * gap - qw) / 2;
     let snooze = rect(edge, fy, edge + half, fy + fb_h);
@@ -404,7 +404,7 @@ impl Fly {
         // footer
         crate::app::gdi::fill(dc, rect(0, l.footer_top, l.w, l.footer_top + px(1.0, s).max(1)), crate::app::overlay::colorref(p.line));
         let snooze_label = self.state.snooze.clone().unwrap_or_else(|| "Snooze Alerts".into());
-        for (hit, r, gl, label, enabled) in [(Hit::Snooze, l.snooze, glyph::QUIET, snooze_label.as_str(), true), (Hit::CloseAll, l.close_all, glyph::CLOSE_ALL, "Close Windows", self.state.any_open), (Hit::Quit, l.quit, glyph::POWER, "Quit", true)] {
+        for (hit, r, gl, label, enabled) in [(Hit::Snooze, l.snooze, glyph::QUIET, snooze_label.as_str(), true), (Hit::CloseAll, l.close_all, glyph::CLOSE_ALL, "Close Windows", self.state.any_open), (Hit::Quit, l.quit, glyph::POWER, "Quit Porchlight", true)] {
             if enabled && self.hover == Some(hit) {
                 g.round_rect(r.left, r.top, r.right - r.left, r.bottom - r.top, 5.0 * s, if self.pressed == Some(hit) { p.pressed } else { p.hover }, 255);
             }

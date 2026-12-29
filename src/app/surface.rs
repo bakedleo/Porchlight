@@ -117,7 +117,7 @@ impl Surface {
             video,
             player: None,
             broken: None,
-            notice: Some("Connecting...".into()),
+            notice: Some("Connecting…".into()),
             url: None,
             retry_at: None,
             waiting_since: None,
@@ -309,7 +309,7 @@ impl Surface {
                                 continue;
                             }
                             log::info!("{}: video stopped ({why}), retrying", self.name);
-                            self.notice = Some(format!("Video lost ({why}). Retrying..."));
+                            self.notice = Some(format!("Video lost ({why}). Retrying…"));
                             self.playing = false;
                             self.failed += 1;
                             self.retry_at = Some(mono_ms() + 3000);

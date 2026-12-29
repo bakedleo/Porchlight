@@ -90,7 +90,7 @@ ${gpl}
 ~~~`,
   "## Rust libraries",
   "The program contains the libraries below, and the Rust standard library (Copyright (c) The Rust Project Contributors,\nMIT or Apache License 2.0).",
-  `### Slint\n\nBy SixtyFPS GmbH, https://slint.dev, under the license below, or the GNU General Public License 3 above.\n\n${list(slint)}\n\n~~~text\n${slintText}\n~~~`,
+  `### Slint\n\nBy SixtyFPS GmbH, https://slint.dev, under the license below, or the GNU General Public License 3 above.\n\n${list(slint)}\n\n~~~text\n${slintText}\n~~~\n\nSlint's logo in the app is by SixtyFPS GmbH too, under the Creative Commons Attribution-NoDerivatives 4.0 International license:\nhttps://creativecommons.org/licenses/by-nd/4.0/legalcode`,
   `### Without a notice of their own\n\nThe Boost Software License 1.0 (BSL-1.0) is at https://www.boost.org/LICENSE_1_0.txt. The Apache License 2.0:\n\n${list(plain)}\n\n~~~text\n${apache}\n~~~`,
 ];
 for (const [text, names] of texts) out.push(`### ${names.join(", ")}\n\n~~~text\n${text}\n~~~`);

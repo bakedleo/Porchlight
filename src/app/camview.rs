@@ -705,7 +705,7 @@ impl View {
         }
         let p = c.data.progress();
         s.notice = Some(match p.len {
-            0 => "Getting the recording...".to_string(),
+            0 => "Getting the recording…".to_string(),
             n => format!("Loading the recording: {:.1} MB", n as f64 / 1e6),
         });
         if s.waiting_since.map(|t| p.done && now >= t + crate::app::surface::WATCHDOG_MS).unwrap_or(false) {

@@ -312,7 +312,7 @@ impl App {
             return Default::default();
         }
         if p.loading {
-            return ("Getting detections from the console...".into(), "");
+            return ("Getting detections from the console…".into(), "");
         }
         if let Some(e) = p.error.as_ref().filter(|_| !p.store.items.is_empty()) {
             return (format!("Nothing new from the console: {e}. These are the saved ones."), "Try Again");

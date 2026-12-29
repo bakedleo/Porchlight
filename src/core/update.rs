@@ -68,6 +68,17 @@ pub fn pick_update<'a>(current: &Version, releases: &'a [Release], allow_pre: bo
         .map(|(_, r)| r)
 }
 
+/// A newer release that `pick_update` passes over only because files are missing: it is still being uploaded.
+pub fn unfinished(current: &Version, releases: &[Release], allow_pre: bool, bad: &[String]) -> Option<Version> {
+    let whole = |r: &Release| {
+        let mut r = r.clone();
+        r.assets = [ZIP_NAME.to_string(), format!("{ZIP_NAME}.sha256"), format!("{ZIP_NAME}.minisig")].map(|name| Asset { name, size: 0, browser_download_url: String::new() }).into();
+        r
+    };
+    let all: Vec<Release> = releases.iter().map(whole).collect();
+    pick_update(current, &all, allow_pre, bad).and_then(Release::version)
+}
+
 /// Of the versions kept in the update folder, those no longer needed: installed or older ones, bad
 /// ones, and all but the newest of the rest. Names that are no version are left alone.
 pub fn done_with(current: &Version, kept: &[String], bad: &[String]) -> Vec<String> {
@@ -139,6 +150,8 @@ mod tests {
         // v1.2.0 lacks signature assets: skipped
         let cur = parse_version("1.1.0-m1").unwrap();
         assert!(pick_update(&cur, &rs, true, &[]).is_none());
+        assert_eq!(unfinished(&cur, &rs, true, &[]), parse_version("1.2.0"));
+        assert_eq!(unfinished(&cur, &rs, true, &["1.2.0".into()]), None);
         // bad versions skipped
         let cur = parse_version("1.0.0-m1").unwrap();
         assert_eq!(pick_update(&cur, &rs, false, &["1.0.0".into()]).map(|r| r.tag_name.as_str()), None);
